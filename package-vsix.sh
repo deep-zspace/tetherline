@@ -6,7 +6,7 @@ VER=$(python3 -c 'import json;print(json.load(open("extension/package.json"))["v
 OUT="$(pwd)/claude-remote-$VER.vsix"
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/extension"
-cp -r extension/package.json extension/extension.js extension/bridge extension/web extension/media "$TMP/extension/"
+cp -r extension/package.json extension/extension.js extension/uninstall.js extension/bridge extension/web extension/media "$TMP/extension/"
 cp README.md "$TMP/extension/README.md"; cp LICENSE "$TMP/extension/LICENSE.txt"
 cat > "$TMP/extension.vsixmanifest" <<XML
 <?xml version="1.0" encoding="utf-8"?>
