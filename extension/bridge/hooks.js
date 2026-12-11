@@ -25,10 +25,23 @@ const EVENTS = {
   SessionEnd: 5,
 };
 
-function hookCommand(port, hookToken, timeout) {
+// The hook secret lives in a private file (mode 600), never in settings.json or curl's argv,
+// so other local users can't read it from the settings file or from `ps`.
+const HEADER_FILE = path.join(process.env.CLAUDE_REMOTE_HOME || path.join(os.homedir(), '.claude-remote'), 'hook-header');
+
+function writeHeaderFile(hookToken) {
+  fs.mkdirSync(path.dirname(HEADER_FILE), { recursive: true, mode: 0o700 });
+  const tmp = HEADER_FILE + '.tmp-' + process.pid;
+  fs.writeFileSync(tmp, `X-Claude-Remote: ${hookToken}\n`, { mode: 0o600 });
+  fs.renameSync(tmp, HEADER_FILE);
+}
+
+function shq(s) { return `'${String(s).replace(/'/g, `'\\''`)}'`; }
+
+function hookCommand(port, timeout) {
   const maxTime = Math.max(3, timeout - 5);
   return `curl -sS -m ${maxTime} -X POST -H 'Content-Type: application/json' ` +
-    `-H 'X-Claude-Remote: ${hookToken}' -H "X-Claude-Remote-Owned: \${CLAUDE_REMOTE_OWNED:-0}" --data-binary @- ` +
+    `-H @${shq(HEADER_FILE)} -H "X-Claude-Remote-Owned: \${CLAUDE_REMOTE_OWNED:-0}" --data-binary @- ` +
     `http://127.0.0.1:${port}/hook 2>/dev/null || true ${MARK}`;
 }
 
@@ -62,11 +75,12 @@ function stripOurs(hooks) {
 }
 
 function install(port, hookToken) {
+  writeHeaderFile(hookToken);
   const s = readSettings();
   const hooks = stripOurs(s.hooks);
   for (const [event, timeout] of Object.entries(EVENTS)) {
     hooks[event] = hooks[event] || [];
-    hooks[event].push({ hooks: [{ type: 'command', command: hookCommand(port, hookToken, timeout), timeout }] });
+    hooks[event].push({ hooks: [{ type: 'command', command: hookCommand(port, timeout), timeout }] });
   }
   s.hooks = hooks;
   writeSettings(s);
@@ -80,7 +94,7 @@ function uninstall() {
   writeSettings(s);
 }
 
-/** 'current' | 'stale' (installed for another port/token) | 'missing' */
+/** 'current' | 'stale' (installed for another port/secret) | 'missing' */
 function status(port, hookToken) {
   let s;
   try { s = readSettings(); } catch { return 'missing'; }
@@ -90,13 +104,20 @@ function status(port, hookToken) {
       for (const h of g.hooks || []) {
         if (typeof h.command === 'string' && h.command.includes(MARK)) {
           found++;
-          if (h.command.includes(`:${port}/hook`) && h.command.includes(hookToken)) current++;
+          if (h.command.includes(`:${port}/hook`) && h.command.includes(HEADER_FILE)) current++;
         }
       }
     }
   }
-  if (current === Object.keys(EVENTS).length) return 'current';
-  return found ? 'stale' : 'missing';
+  if (!found) return 'missing';
+  let headerOk = false;
+  try { headerOk = fs.readFileSync(HEADER_FILE, 'utf8').trim() === `X-Claude-Remote: ${hookToken}`; } catch { /* missing */ }
+  return current === Object.keys(EVENTS).length && headerOk ? 'current' : 'stale';
 }
 
-module.exports = { install, uninstall, status, SETTINGS };
+/** Keep the secret file in sync when hooks are installed (e.g. after the secret changed). */
+function refreshHeader(hookToken) {
+  try { if (status(0, hookToken) !== 'missing') writeHeaderFile(hookToken); } catch { /* ignore */ }
+}
+
+module.exports = { install, uninstall, status, refreshHeader, SETTINGS, HEADER_FILE };

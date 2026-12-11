@@ -1,45 +1,148 @@
 {
   "name": "claude-remote",
   "displayName": "Claude Remote",
-  "description": "Control your Claude Code sessions (CLI, VS Code, any provider incl. Bedrock) from your phone: live transcript, approvals, plans, questions, voice prompts.",
-  "version": "0.1.0",
+  "description": "Control Claude Code from your phone, on any provider (Bedrock, Vertex, API). Live-synced with the Claude Code VS Code panel: messages, approvals, plans, model, effort, mode, slash commands and voice.",
+  "version": "0.3.0",
   "publisher": "local",
   "license": "MIT",
-  "engines": { "vscode": "^1.85.0" },
-  "categories": ["Other", "AI"],
-  "keywords": ["claude", "claude code", "remote", "bedrock", "phone", "android"],
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other",
+    "AI"
+  ],
+  "keywords": [
+    "claude",
+    "claude code",
+    "remote",
+    "bedrock",
+    "phone",
+    "android"
+  ],
   "icon": "media/icon.png",
   "main": "./extension.js",
-  "activationEvents": ["onStartupFinished"],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
   "contributes": {
     "commands": [
-      { "command": "claudeRemote.menu", "title": "Claude Remote: Menu" },
-      { "command": "claudeRemote.showPairing", "title": "Claude Remote: Pair Phone (QR code)" },
-      { "command": "claudeRemote.toggleAway", "title": "Claude Remote: Toggle Away Mode" },
-      { "command": "claudeRemote.installHooks", "title": "Claude Remote: Install Claude Code Hooks" },
-      { "command": "claudeRemote.uninstallHooks", "title": "Claude Remote: Remove Claude Code Hooks" },
-      { "command": "claudeRemote.regenerateToken", "title": "Claude Remote: Regenerate Access Token" },
-      { "command": "claudeRemote.openInBrowser", "title": "Claude Remote: Open Remote UI in Browser" },
-      { "command": "claudeRemote.openPanel", "title": "Claude Remote: Open Panel" },
-      { "command": "claudeRemote.start", "title": "Claude Remote: Start Bridge" },
-      { "command": "claudeRemote.stop", "title": "Claude Remote: Stop Bridge" }
+      {
+        "command": "claudeRemote.menu",
+        "title": "Claude Remote: Menu"
+      },
+      {
+        "command": "claudeRemote.showPairing",
+        "title": "Claude Remote: Pair Phone"
+      },
+      {
+        "command": "claudeRemote.openPanel",
+        "title": "Claude Remote: Open Panel"
+      },
+      {
+        "command": "claudeRemote.manageDevices",
+        "title": "Claude Remote: Paired Devices"
+      },
+      {
+        "command": "claudeRemote.installHooks",
+        "title": "Claude Remote: Mirror Terminal Sessions (Install Hooks)"
+      },
+      {
+        "command": "claudeRemote.uninstallHooks",
+        "title": "Claude Remote: Stop Mirroring Terminal Sessions (Remove Hooks)"
+      },
+      {
+        "command": "claudeRemote.toggleAway",
+        "title": "Claude Remote: Toggle Away Mode (Terminal Sessions)"
+      },
+      {
+        "command": "claudeRemote.openInBrowser",
+        "title": "Claude Remote: Open in Browser"
+      },
+      {
+        "command": "claudeRemote.start",
+        "title": "Claude Remote: Start Bridge"
+      },
+      {
+        "command": "claudeRemote.stop",
+        "title": "Claude Remote: Stop Bridge"
+      },
+      {
+        "command": "claudeRemote.showLog",
+        "title": "Claude Remote: Show Log"
+      }
     ],
     "keybindings": [
-      { "command": "claudeRemote.toggleAway", "key": "ctrl+alt+r", "mac": "cmd+alt+r" }
+      {
+        "command": "claudeRemote.openPanel",
+        "key": "ctrl+alt+r",
+        "mac": "cmd+alt+r"
+      }
     ],
     "configuration": {
       "title": "Claude Remote",
       "properties": {
-        "claudeRemote.port": { "type": "number", "default": 8765, "description": "Port of the bridge server. Re-install the hooks after changing it." },
-        "claudeRemote.host": { "type": "string", "default": "0.0.0.0", "description": "Interface to listen on. Use your Tailscale IP to expose it only on your tailnet, or 127.0.0.1 with a tunnel." },
-        "claudeRemote.autoStart": { "type": "boolean", "default": true, "description": "Start the bridge when VS Code starts." },
-        "claudeRemote.claudePath": { "type": "string", "default": "claude", "description": "Path to the claude CLI, used to resume idle sessions and start new ones from the phone." },
-        "claudeRemote.holdMinutes": { "type": "number", "default": 55, "description": "How long a session waits for your phone (approval, question, or your next message) before giving control back. Max 58." },
-        "claudeRemote.idleMinutes": { "type": "number", "default": 30, "description": "Phone-controlled sessions shut their claude process down after this many idle minutes (they resume automatically on your next message)." },
-        "claudeRemote.allowBypassPermissions": { "type": "boolean", "default": false, "description": "Offer 'Bypass permissions' mode on the phone for sessions it controls." },
-        "claudeRemote.publicUrl": { "type": "string", "default": "", "description": "Optional public base URL (e.g. https://my-box.tailnet.ts.net from `tailscale serve`, or a Cloudflare tunnel) to show on the pairing screen." },
-        "claudeRemote.desktopNotifications": { "type": "boolean", "default": true, "description": "Also show remote approvals as VS Code notifications, so you can answer at whichever device you're at." }
+        "claudeRemote.port": {
+          "type": "number",
+          "default": 8765,
+          "description": "Port of the bridge server. Re-install the hooks after changing it.",
+          "scope": "machine"
+        },
+        "claudeRemote.host": {
+          "type": "string",
+          "default": "0.0.0.0",
+          "description": "Interface to listen on. Use your Tailscale IP to expose it only on your tailnet, or 127.0.0.1 with a tunnel.",
+          "scope": "machine"
+        },
+        "claudeRemote.autoStart": {
+          "type": "boolean",
+          "default": true,
+          "description": "Start the bridge when VS Code starts.",
+          "scope": "machine"
+        },
+        "claudeRemote.claudePath": {
+          "type": "string",
+          "default": "claude",
+          "description": "Path to the claude CLI, used when the phone starts a session in a folder no VS Code window has open.",
+          "scope": "machine"
+        },
+        "claudeRemote.holdMinutes": {
+          "type": "number",
+          "default": 55,
+          "description": "Terminal sessions in Away mode: how long a session waits for your phone before giving control back. Max 58."
+        },
+        "claudeRemote.idleMinutes": {
+          "type": "number",
+          "default": 30,
+          "description": "Phone-controlled sessions shut their claude process down after this many idle minutes (they resume automatically on your next message)."
+        },
+        "claudeRemote.allowBypassPermissions": {
+          "type": "boolean",
+          "default": false,
+          "description": "Offer 'Bypass permissions' mode on the phone for sessions it controls.",
+          "scope": "machine"
+        },
+        "claudeRemote.publicUrl": {
+          "type": "string",
+          "default": "",
+          "description": "Optional public base URL (e.g. https://my-box.tailnet.ts.net from `tailscale serve`, or a Cloudflare tunnel) to show on the pairing screen.",
+          "scope": "machine"
+        },
+        "claudeRemote.desktopNotifications": {
+          "type": "boolean",
+          "default": true,
+          "description": "Also show remote approvals as VS Code notifications, so you can answer at whichever device you're at."
+        },
+        "claudeRemote.liveSync": {
+          "type": "boolean",
+          "default": true,
+          "scope": "machine",
+          "markdownDescription": "Keep every Claude tab live-synced with your phone. Leave this on. Turning it off stops Claude Remote from reapplying `claudeCode.claudeProcessWrapper` (clear that setting yourself afterwards)."
+        }
       }
     }
+  },
+  "scripts": {
+    "vscode:uninstall": "node ./uninstall.js"
   }
 }

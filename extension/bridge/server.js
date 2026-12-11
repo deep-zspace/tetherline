@@ -1,11 +1,15 @@
 'use strict';
-// Claude Remote bridge. One small HTTP server that
-//   * runs "owned" Claude Code sessions with full control (model, effort, mode,
-//     slash commands, interrupt, approvals) over the CLI's stream-json channel
-//   * mirrors every other Claude Code session (VS Code extension, terminal) through
-//     hooks on /hook: live transcript, approvals, questions, plan review, replies
-//   * serves the phone app on / and its API on /api, pushing updates over SSE
-// Node built-ins only, no npm dependencies.
+// Claude Remote bridge.
+//
+// Sessions come from three places, all controlled the same way from the phone:
+//   vscode    a Claude tab in VS Code, reached through its process tap (claudeProcessWrapper).
+//             Phone and VS Code drive the SAME process: messages, approvals, model/effort/mode
+//             changes and interrupts show up live in both.
+//   phone     a session the bridge runs itself (`claude -p` stream-json) when no VS Code window
+//             has that folder open.
+//   terminal  a `claude` running in a terminal, mirrored through hooks (live transcript,
+//             approvals and replies in Away mode).
+// The HTTP API + Server-Sent Events serve the phone app. Node built-ins only.
 
 const http = require('http');
 const fs = require('fs');
@@ -15,6 +19,8 @@ const crypto = require('crypto');
 const { EventEmitter } = require('events');
 const T = require('./transcript');
 const { OwnedSession } = require('./owned');
+const { LiveServer } = require('./live');
+const { Auth, HOME, socketPath } = require('./auth');
 
 const WEB_DIR = path.join(__dirname, '..', 'web');
 const MIME = {
@@ -22,14 +28,29 @@ const MIME = {
   '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml', '.png': 'image/png',
 };
 const MODES = ['default', 'acceptEdits', 'plan', 'auto', 'dontAsk', 'bypassPermissions'];
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'Cross-Origin-Resource-Policy': 'same-origin',
+  'Permissions-Policy': 'camera=(), geolocation=(), microphone=(self)',
+};
+// connect-src allows other paired computers: one UI can drive several bridges.
+const PAGE_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' http: https:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self' vscode-webview: vscode-file:";
+// The API is bearer-token only (no cookies), so it can be called cross-origin safely.
+const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS', 'Access-Control-Max-Age': '600' };
 
-function safeEqual(a, b) {
+const KEY_RE = /^[A-Za-z0-9][\w-]{0,79}$/;
+function isLoopback(addr) { return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1'; }
+function rid() { return crypto.randomBytes(8).toString('hex'); }
+function clean(ip) { return String(ip || '').replace(/^::ffff:/, ''); }
+function eq(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string') return false;
   const ab = Buffer.from(a), bb = Buffer.from(b);
   return ab.length === bb.length && crypto.timingSafeEqual(ab, bb);
 }
-function isLoopback(addr) { return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1'; }
-function rid() { return crypto.randomBytes(8).toString('hex'); }
+const sameDir = (a, b) => !!a && !!b && path.resolve(String(a)) === path.resolve(String(b));
 
 function findClaude(configured) {
   if (configured && configured !== 'claude') return configured;
@@ -49,41 +70,58 @@ function describeSuggestion(s) {
 }
 
 class Bridge extends EventEmitter {
-  /** opts: { port, host, token, hookToken, claudePath, holdSeconds, ownedIdleMinutes, allowBypass, away, workspaceFolders(), log } */
+  /** opts: { port, host, claudePath, holdSeconds, ownedIdleMinutes, allowBypass, away, configFile, socketPath, workspaceFolders(), windowAgent, log } */
   constructor(opts) {
     super();
     this.opts = opts;
+    this.log = opts.log || (() => {});
+    this.auth = new Auth({ configFile: opts.configFile });
     this.away = !!opts.away;
-    this.sessions = new Map();   // id -> session record
-    this.owned = new Map();      // id or startKey -> OwnedSession
+    this.sessions = new Map();   // key -> session record
+    this.owned = new Map();      // key -> OwnedSession
     this.pending = new Map();    // id -> pending item
     this.clients = new Set();    // SSE responses
     this.tailers = new Map();    // sessionId -> { tailer, touched }
-    this.log = opts.log || (() => {});
+    this.windowAgents = new Map();
+    if (opts.windowAgent) this.windowAgents.set('local', opts.windowAgent);
     this.claudePath = findClaude(opts.claudePath);
     this.holdMs = Math.max(60, Math.min(opts.holdSeconds || 3300, 3500)) * 1000;
     this.ownedIdleMs = (opts.ownedIdleMinutes || 30) * 60 * 1000;
+    this.live = new LiveServer({ socketPath: opts.socketPath || socketPath(HOME), hookToken: this.auth.hookToken, log: this.log });
+    this.live.on('tap', (t, hello) => { t._helloPerms = hello.perms || []; this.attachTap(t); });
+    this.live.on('window', w => { this.windowAgents.set(w.id, w); this.broadcastState(); });
+    this.live.on('window-close', w => { this.windowAgents.delete(w.id); this.broadcastState(); });
   }
 
+  get hookToken() { return this.auth.hookToken; }
+
   // ================================================================ lifecycle
-  start() {
-    return new Promise((resolve, reject) => {
-      this.server = http.createServer((req, res) => this.route(req, res).catch(err => {
-        this.log(`error ${req.method} ${req.url}: ${err.stack || err}`);
-        if (!res.headersSent) this.json(res, 500, { error: String(err.message || err) });
+  async start() {
+    const listen = host => new Promise((resolve, reject) => {
+      const srv = http.createServer((req, res) => this.route(req, res).catch(err => {
+        this.log(`error ${req.method} ${String(req.url).split('?')[0]}: ${err.stack || err}`);
+        if (!res.headersSent) this.json(res, err.status || 500, { error: String(err.message || err) });
         else try { res.end(); } catch { /* ignore */ }
       }));
-      this.server.requestTimeout = 0;   // hook calls are long polls
-      this.server.headersTimeout = 30000;
-      this.server.keepAliveTimeout = 5000;
-      this.server.on('error', reject);
-      this.server.listen(this.opts.port, this.opts.host || '0.0.0.0', () => {
-        this.server.removeListener('error', reject);
-        this.heartbeat = setInterval(() => this.ping(), 20000);
-        this.gc = setInterval(() => this.collect(), 60000);
-        resolve();
-      });
+      // requestTimeout covers receiving the request only, so long-poll responses (hooks, SSE) are unaffected.
+      srv.requestTimeout = 60000;
+      srv.headersTimeout = 20000;
+      srv.keepAliveTimeout = 5000;
+      srv.maxConnections = 512;
+      srv.on('error', reject);
+      srv.listen(this.opts.port, host, () => { srv.removeListener('error', reject); resolve(srv); });
     });
+    const host = this.opts.host || '0.0.0.0';
+    this.servers = [await listen(host)];
+    // Bound to one interface (e.g. a Tailscale IP): also listen on loopback for hooks, the VS Code panel and the CLI.
+    if (!['0.0.0.0', '::', '127.0.0.1', 'localhost', '::1'].includes(host)) {
+      try { this.servers.push(await listen('127.0.0.1')); } catch (e) { this.log(`loopback listener: ${e.message}`); }
+    }
+    this.port = this.servers[0].address().port;
+    try { await this.live.start(); }
+    catch (e) { await Promise.all(this.servers.map(x => new Promise(r => x.close(() => r())))); throw e; }
+    this.heartbeat = setInterval(() => this.ping(), 20000);
+    this.gc = setInterval(() => this.collect(), 60000);
   }
 
   stop() {
@@ -92,18 +130,18 @@ class Bridge extends EventEmitter {
     for (const t of this.tailers.values()) t.tailer.close();
     for (const c of this.clients) try { c.end(); } catch { /* ignore */ }
     for (const o of new Set(this.owned.values())) o.close();
-    return new Promise(r => this.server ? this.server.close(() => r()) : r());
+    return Promise.all([this.live.stop(), ...(this.servers || []).map(x => new Promise(r => { x.close(() => r()); if (x.closeAllConnections) x.closeAllConnections(); }))]);
   }
 
   // ================================================================ sessions
   session(id, patch = {}) {
     let s = this.sessions.get(id);
     if (!s) {
-      s = { id, cwd: null, transcriptPath: null, title: null, state: 'idle', live: false, lastEvent: Date.now(), permissionMode: null, queue: [], stopRequested: false };
+      s = { id, cwd: null, transcriptPath: null, title: null, kind: null, state: 'idle', live: false, lastEvent: Date.now(), permissionMode: null, model: null, effort: null, cost: null, queue: [], stopRequested: false, buffer: [] };
       this.sessions.set(id, s);
     }
     for (const [k, v] of Object.entries(patch)) if (v !== undefined && v !== null) s[k] = v;
-    if (!s.transcriptPath) s.transcriptPath = T.findTranscript(id);
+    if (!s.transcriptPath && !id.startsWith('tap-') && !id.startsWith('new-')) s.transcriptPath = T.findTranscript(id);
     if (!s.title && s.transcriptPath) {
       const m = T.peekMeta(s.transcriptPath);
       s.title = m.customTitle || m.title;
@@ -112,17 +150,26 @@ class Bridge extends EventEmitter {
     return s;
   }
 
-  ownedFor(id) { const o = this.owned.get(id); return o && o.state !== 'exited' ? o : null; }
+  tapFor(key) {
+    for (const t of this.live.taps.values()) if (t.alive && t.key === key) return t;
+    return null;
+  }
+  ownedFor(key) { const o = this.owned.get(key); return o && o.state !== 'exited' ? o : null; }
+  driverFor(key) { return this.tapFor(key) || this.ownedFor(key); }
+  sessionHasPending(key) { return [...this.pending.values()].some(p => p.sessionId === key && p.kind !== 'waiting'); }
 
   publicSession(s) {
-    const o = this.ownedFor(s.id);
-    const hasPending = [...this.pending.values()].some(p => p.sessionId === s.id && p.kind !== 'waiting');
-    let state = s.state;
-    if (o) state = hasPending ? 'needs-you' : (o.state === 'running' ? 'running' : 'idle');
+    const tap = this.tapFor(s.id), o = !tap && this.ownedFor(s.id);
+    let state = s.state, kind = s.kind;
+    if (tap) { kind = 'vscode'; state = this.sessionHasPending(s.id) ? 'needs-you' : (tap.state.busy ? 'running' : 'idle'); }
+    else if (o) { kind = 'phone'; state = this.sessionHasPending(s.id) ? 'needs-you' : (o.state === 'running' ? 'running' : 'idle'); }
+    else if (kind === 'vscode' || kind === 'phone') { kind = null; if (state !== 'ended') state = 'idle'; }
     return {
-      id: s.id, cwd: s.cwd, title: s.title, state, live: s.live || !!o, lastEvent: s.lastEvent,
-      owned: !!o, model: o ? o.model : null, effort: o ? o.effort : null,
-      permissionMode: o ? o.permissionMode : s.permissionMode, cost: o ? o.cost : null, queued: s.queue.length,
+      id: s.id, cwd: s.cwd, title: s.title, state, kind, live: !!(tap || o || (s.kind === 'terminal' && s.live)),
+      controllable: !!(tap || o), lastEvent: s.lastEvent,
+      model: tap ? tap.state.model : o ? o.model : s.model, effort: s.effort,
+      permissionMode: tap ? tap.state.permissionMode : o ? o.permissionMode : s.permissionMode,
+      cost: o ? o.cost : s.cost, queued: s.queue.length,
     };
   }
 
@@ -135,17 +182,19 @@ class Bridge extends EventEmitter {
       away: this.away,
       host: os.hostname(),
       hooks: this.hookStatus ? this.hookStatus() : 'unknown',
+      sync: this.syncStatus ? this.syncStatus() : 'unknown',
+      windows: [...this.windowAgents.values()].map(w => ({ folders: w.folders || [] })),
       allowBypass: !!this.opts.allowBypass,
-      sessions: [...this.sessions.values()].sort((a, b) => b.lastEvent - a.lastEvent).slice(0, 40).map(s => this.publicSession(s)),
+      sessions: [...this.sessions.values()].filter(s => !s.id.startsWith('new-')).sort((a, b) => b.lastEvent - a.lastEvent).slice(0, 40).map(s => this.publicSession(s)),
       pending: [...this.pending.values()].map(p => this.publicPending(p)),
-      phones: this.clients.size,
+      phones: [...this.clients].filter(c => c.deviceId !== 'local').length,
     };
   }
 
   setAway(on) {
     this.away = !!on;
     if (!this.away) for (const p of [...this.pending.values()]) if (p.kind === 'waiting') this.deliver(p, { release: true });
-    this.toast(this.away ? 'Away mode on: desktop sessions send approvals and replies to your phone' : 'Away mode off: the desktop is in control of its sessions');
+    this.toast(this.away ? 'Away mode on: terminal sessions send approvals and replies to your phone' : 'Away mode off');
     this.broadcastState();
     this.emit('away', this.away);
   }
@@ -153,6 +202,10 @@ class Bridge extends EventEmitter {
   // ================================================================ broadcast
   send(res, event, data) { try { res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); } catch { /* gone */ } }
   broadcast(event, data) { for (const c of this.clients) this.send(c, event, data); }
+  /** Session-scoped events (transcript entries, streaming text) go only to clients watching that session. */
+  toWatchers(event, data) {
+    for (const c of this.clients) if (c.watch === data.sessionId || c.watch === '*') this.send(c, event, data);
+  }
   broadcastState() {
     clearTimeout(this._stateTimer);
     this._stateTimer = setTimeout(() => { const s = this.snapshot(); this.broadcast('state', s); this.emit('state', s); }, 40);
@@ -160,14 +213,40 @@ class Bridge extends EventEmitter {
   toast(text, level = 'info') { this.broadcast('toast', { text, level }); }
   ping() { for (const c of this.clients) try { c.write(': ping\n\n'); } catch { /* ignore */ } }
 
+  pushEntries(key, entries) {
+    const s = this.sessions.get(key);
+    if (s) {
+      s.lastEvent = Date.now();
+      s.buffer.push(...entries);
+      if (s.buffer.length > 800) s.buffer.splice(0, s.buffer.length - 800);
+    }
+    this.toWatchers('entries', { sessionId: key, entries });
+  }
+
+  echoUser(key, text, remote = true) {
+    this.pushEntries(key, [{ uuid: 'local-' + rid(), ts: new Date().toISOString(), role: 'user', remote, blocks: [{ t: 'text', text }] }]);
+  }
+
+  mergeBuffered(key, entries) {
+    const s = this.sessions.get(key);
+    if (!s || !s.buffer.length || !this.driverFor(key)) return entries;
+    const uuids = new Set(entries.map(e => e.uuid));
+    const userTexts = new Set(entries.filter(e => e.role === 'user').map(e => e.blocks.filter(b => b.t === 'text').map(b => b.text).join('\n').trim()));
+    return entries.concat(s.buffer.filter(e => {
+      if (uuids.has(e.uuid)) return false;
+      if (String(e.uuid).startsWith('local-')) return !userTexts.has(e.blocks.map(b => b.text).join('\n').trim());
+      return true;
+    }));
+  }
+
   ensureTail(s) {
-    if (!s.transcriptPath || this.ownedFor(s.id)) return;
+    if (!s.transcriptPath || this.driverFor(s.id)) return;
     const t = this.tailers.get(s.id);
     if (t) { t.touched = Date.now(); return; }
     const tailer = new T.Tailer(s.transcriptPath, entries => {
-      if (this.ownedFor(s.id)) return;   // owned sessions stream directly
+      if (this.driverFor(s.id)) return;
       const cur = this.tailers.get(s.id); if (cur) cur.touched = Date.now();
-      this.broadcast('entries', { sessionId: s.id, entries });
+      this.toWatchers('entries', { sessionId: s.id, entries });
     });
     this.tailers.set(s.id, { tailer, touched: Date.now() });
   }
@@ -181,54 +260,26 @@ class Bridge extends EventEmitter {
       if (!busy && now - t.touched > 15 * 60 * 1000) this.dropTail(id);
     }
     for (const [id, o] of this.owned) {
-      const hasPending = [...this.pending.values()].some(p => p.sessionId === id);
-      if (o.state === 'idle' && !hasPending && now - o.lastActive > this.ownedIdleMs) {
-        this.log(`closing idle owned session ${id}`);
-        o.close();
-      }
+      if (o.state === 'idle' && !this.sessionHasPending(id) && now - o.lastActive > this.ownedIdleMs) { this.log(`closing idle phone session ${id}`); o.close(); }
     }
-    for (const [id, s] of this.sessions) if (s.state === 'ended' && now - s.lastEvent > 6 * 3600 * 1000) this.sessions.delete(id);
-  }
-
-  echoUser(sessionId, text, remote = true) {
-    const e = { uuid: 'local-' + rid(), ts: new Date().toISOString(), role: 'user', remote, blocks: [{ t: 'text', text }] };
-    this.bufferEntry(sessionId, e);
-    this.broadcast('entries', { sessionId, entries: [e] });
-  }
-
-  /** Owned sessions keep recent entries in memory: the transcript file can lag behind the stream. */
-  bufferEntry(sessionId, e) {
-    const o = this.ownedFor(sessionId);
-    if (!o) return;
-    o.buffer = o.buffer || [];
-    o.buffer.push(e);
-    if (o.buffer.length > 600) o.buffer.splice(0, o.buffer.length - 600);
-  }
-
-  mergeBuffered(sessionId, entries) {
-    const o = this.ownedFor(sessionId);
-    if (!o || !o.buffer || !o.buffer.length) return entries;
-    const uuids = new Set(entries.map(e => e.uuid));
-    const userTexts = new Set(entries.filter(e => e.role === 'user').map(e => e.blocks.filter(b => b.t === 'text').map(b => b.text).join('\n').trim()));
-    const extra = o.buffer.filter(e => {
-      if (uuids.has(e.uuid)) return false;
-      if (String(e.uuid).startsWith('local-')) return !userTexts.has(e.blocks.map(b => b.text).join('\n').trim());
-      return true;
-    });
-    return entries.concat(extra);
+    for (const [id, s] of this.sessions) {
+      if ((s.state === 'ended' || id.startsWith('tap-')) && !this.driverFor(id) && now - s.lastEvent > 6 * 3600 * 1000) this.sessions.delete(id);
+    }
   }
 
   // ================================================================ pending items
-  /** deliver(decision|null) is called exactly once. */
+  /** deliver(decision|null) is called exactly once (null = cancelled). */
   addPending(kind, sessionId, fields, deliver) {
     const p = { id: rid(), kind, sessionId, createdAt: Date.now(), ...fields, _deliver: deliver };
-    p._timer = setTimeout(() => {
-      if (kind === 'waiting') this.deliver(p, { release: true }, 'timed out');
-      else this.cancelPending(p, 'timed out');
-    }, this.holdMs);
+    if (!p.noTimeout) {
+      p._timer = setTimeout(() => {
+        if (kind === 'waiting') this.deliver(p, { release: true }, 'timed out');
+        else this.cancelPending(p, 'timed out');
+      }, this.holdMs);
+    }
     this.pending.set(p.id, p);
     const s = this.sessions.get(sessionId);
-    if (s && !this.ownedFor(sessionId)) { s.state = kind === 'waiting' ? 'waiting' : 'needs-you'; s.lastEvent = Date.now(); }
+    if (s) { if (!this.driverFor(sessionId)) s.state = kind === 'waiting' ? 'waiting' : 'needs-you'; s.lastEvent = Date.now(); }
     this.broadcast('pending', this.publicPending(p));
     this.broadcastState();
     this.emit('pending', this.publicPending(p));
@@ -240,9 +291,7 @@ class Bridge extends EventEmitter {
     this.pending.delete(p.id);
     clearTimeout(p._timer);
     const s = this.sessions.get(p.sessionId);
-    if (s && s.state !== 'ended' && !this.ownedFor(p.sessionId)) {
-      s.state = p.kind === 'waiting' ? (decision && decision.text ? 'running' : 'idle') : 'running';
-    }
+    if (s && s.state !== 'ended' && !this.driverFor(p.sessionId)) s.state = p.kind === 'waiting' ? (decision && decision.text ? 'running' : 'idle') : 'running';
     if (why) this.log(`pending ${p.kind} ${p.id}: ${why}`);
     this.broadcast('resolved', { id: p.id, why: why || 'answered' });
     this.broadcastState();
@@ -250,6 +299,13 @@ class Bridge extends EventEmitter {
     try { p._deliver(decision); } catch (e) { this.log(`deliver failed: ${e.message}`); }
   }
   cancelPending(p, why) { this.deliver(p, null, why); }
+  dropPending(p, why) {   // answered elsewhere: remove without delivering
+    if (!this.pending.has(p.id)) return;
+    this.pending.delete(p.id); clearTimeout(p._timer);
+    this.broadcast('resolved', { id: p.id, why });
+    this.broadcastState();
+    this.emit('resolved', p.id);
+  }
 
   /** Answer a pending item. body.action: allow | always | deny | answer | message | release */
   resolvePending(id, body = {}) {
@@ -257,187 +313,378 @@ class Bridge extends EventEmitter {
     if (!p) return false;
     const a = body.action;
     if (p.kind === 'waiting') {
-      if (a === 'message' && body.text) { this.echoUser(p.sessionId, body.text); this.deliver(p, { text: body.text }); }
+      if (a === 'message' && typeof body.text === 'string' && body.text) { this.echoUser(p.sessionId, body.text); this.deliver(p, { text: body.text }); }
       else this.deliver(p, { release: true });
       return true;
     }
     let decision;
     if (a === 'allow' || a === 'always' || a === 'answer') {
-      const input = a === 'answer' ? { ...p.rawInput, answers: body.answers || {} } : p.rawInput;
+      const input = a === 'answer' ? { ...p.rawInput, answers: sanitizeAnswers(body.answers) } : p.rawInput;
       decision = { behavior: 'allow', updatedInput: input };
-      if (a === 'always' && Array.isArray(p.rawSuggestions) && p.rawSuggestions.length) decision.updatedPermissions = p.rawSuggestions;
+      if (a === 'always' && Array.isArray(p.rawSuggestions) && p.rawSuggestions.length) {
+        decision.updatedPermissions = p.rawSuggestions.filter(s => !(s && s.type === 'setMode' && s.mode === 'bypassPermissions' && !this.opts.allowBypass));
+      }
     } else {
       const who = body.from === 'desktop' ? 'in VS Code' : 'from their phone';
-      decision = { behavior: 'deny', message: body.message ? `The user denied this ${who}: ${body.message}` : `The user denied this ${who}.` };
+      const msg = typeof body.message === 'string' ? body.message.slice(0, 4000) : '';
+      decision = { behavior: 'deny', message: msg ? `The user denied this ${who}: ${msg}` : `The user denied this ${who}.` };
       if (body.interrupt) decision.interrupt = true;
     }
     this.deliver(p, decision);
     return true;
   }
 
-  // ================================================================ owned sessions (full control)
+  permissionFields(req) {
+    return {
+      tool: req.tool_name, rawInput: req.input || req.tool_input || {}, input: T.clipInput(req.input || req.tool_input || {}),
+      rawSuggestions: req.permission_suggestions || null,
+      suggestions: (req.permission_suggestions || []).map(describeSuggestion),
+      reason: req.decision_reason ? String(req.decision_reason).replace(/\x1b\[[0-9;]*m/g, '').slice(0, 500) : null,
+    };
+  }
+
+  // ================================================================ VS Code sessions (taps)
+  attachTap(tap) {
+    this.log(`tap connected: ${tap.key} (pid ${tap.state.pid}, ${tap.state.cwd})`);
+    this.adoptTapKey(tap, null);
+    tap.on('state', prevKey => {
+      if (prevKey !== tap.key) this.adoptTapKey(tap, prevKey);
+      const s = this.session(tap.key, { cwd: tap.state.cwd, model: tap.state.model, permissionMode: tap.state.permissionMode });
+      s.lastEvent = Date.now();
+      this.broadcastState();
+    });
+    tap.on('init', () => this.broadcast('controls', { sessionId: tap.key }));
+    tap.on('event', m => this.onTapEvent(tap, m));
+    tap.on('close', () => {
+      const k = tap.key;
+      this.log(`tap closed: ${k}`);
+      for (const p of [...this.pending.values()]) if (p.tapId === tap.id) this.dropPending(p, 'session closed');
+      const s = this.sessions.get(k);
+      if (s) { s.live = false; s.state = 'idle'; }
+      this.broadcast('turn-end', { sessionId: k });
+      this.broadcastState();
+    });
+    this.emit('tap', tap);
+  }
+
+  adoptTapKey(tap, prevKey) {
+    const key = tap.key;
+    // The same session was running on the bridge (phone): VS Code takes over cleanly.
+    const o = this.ownedFor(key);
+    if (o) { this.log(`session ${key} opened in VS Code: closing the bridge copy`); this.owned.delete(key); o.close(); }
+    if (prevKey && this.sessions.has(prevKey)) {
+      const old = this.sessions.get(prevKey);
+      this.sessions.delete(prevKey);
+      if (!this.sessions.has(key)) { old.id = key; old.transcriptPath = null; this.sessions.set(key, old); }
+      for (const p of this.pending.values()) if (p.sessionId === prevKey) p.sessionId = key;
+      this.broadcast('redirect', { from: prevKey, to: key });
+    }
+    const s = this.session(key, { cwd: tap.state.cwd, model: tap.state.model, permissionMode: tap.state.permissionMode });
+    s.kind = 'vscode'; s.live = true; s.lastEvent = Date.now();
+    this.dropTail(key);
+    // A tap that reconnects after a bridge restart re-announces prompts that are still open.
+    for (const { id, req } of (tap._helloPerms || [])) this.addTapPermission(tap, id, req);
+    tap._helloPerms = null;
+    this.broadcastState();
+  }
+
+  addTapPermission(tap, requestId, req) {
+    for (const p of this.pending.values()) if (p.tapId === tap.id && p.tapReq === requestId) return;
+    const kind = req.tool_name === 'AskUserQuestion' ? 'question' : 'permission';
+    this.addPending(kind, tap.key, { ...this.permissionFields(req), tapId: tap.id, tapReq: requestId, noTimeout: true }, decision => {
+      if (!decision) return;   // cancelled here: VS Code still shows its own prompt
+      tap.answer(requestId, decision).catch(e => this.toast(`Could not answer: ${e.message}`, 'error'));
+    });
+  }
+
+  onTapEvent(tap, m) {
+    const key = tap.key;
+    switch (m.t) {
+      case 'msg': {
+        const msg = m.m || {};
+        if (msg.type === 'result') {
+          const s = this.sessions.get(key);
+          if (s && typeof msg.total_cost_usd === 'number') s.cost = msg.total_cost_usd;
+          if (msg.is_error && msg.subtype !== 'error_during_execution' && msg.result) this.toast(`Claude: ${String(msg.result).slice(0, 300)}`, 'error');
+          this.broadcast('turn-end', { sessionId: key, cost: s && s.cost, duration: msg.duration_ms, ok: !msg.is_error, title: s && s.title });
+          this.broadcastState();
+          return;
+        }
+        if (msg.type === 'system') { if (msg.subtype === 'compact_boundary') this.toast('Conversation compacted'); return; }
+        if ((msg.type === 'user' || msg.type === 'assistant') && !msg.parent_tool_use_id) {
+          const e = T.normalize({ ...msg, uuid: msg.uuid || 'v-' + rid(), timestamp: msg.timestamp || new Date().toISOString() });
+          if (e) {
+            if (e.role === 'user') { const s = this.sessions.get(key); if (s && !s.title) { const t = e.blocks.find(b => b.t === 'text'); if (t) s.title = t.text.replace(/\s+/g, ' ').slice(0, 120); } }
+            this.pushEntries(key, [e]);
+          }
+        }
+        return;
+      }
+      case 'delta': this.forwardDelta(key, m.e); return;
+      case 'perm': this.addTapPermission(tap, m.id, m.req || {}); return;
+      case 'perm_resolved':
+        for (const p of [...this.pending.values()]) if (p.tapId === tap.id && p.tapReq === m.id) this.dropPending(p, m.by === 'desktop' ? 'answered in VS Code' : m.by);
+        return;
+    }
+  }
+
+  forwardDelta(key, ev) {
+    if (!ev) return;
+    this._deltas = this._deltas || new Map();
+    let d = this._deltas.get(key);
+    if (ev.type === 'message_start') {
+      if (d) { clearTimeout(d.timer); this._deltas.delete(key); }
+      this.toWatchers('delta', { sessionId: key, k: 'reset' });
+      return;
+    }
+    if (ev.type !== 'content_block_delta' || !ev.delta) return;
+    const k = ev.delta.type === 'text_delta' ? 'text' : ev.delta.type === 'thinking_delta' ? 'thinking' : null;
+    if (!k) return;
+    if (!d) { d = { text: '', thinking: '', timer: null }; this._deltas.set(key, d); }
+    d[k] += k === 'text' ? ev.delta.text : ev.delta.thinking;
+    if (!d.timer) d.timer = setTimeout(() => {
+      this._deltas.delete(key);
+      if (d.thinking) this.toWatchers('delta', { sessionId: key, k: 'thinking', text: d.thinking });
+      if (d.text) this.toWatchers('delta', { sessionId: key, k: 'text', text: d.text });
+    }, 50);
+  }
+
+  syncEnabled() { return this.syncStatus ? this.syncStatus() === 'on' : true; }
+
+  windowFor(cwd) {
+    if (!cwd) return null;
+    for (const w of this.windowAgents.values()) if ((w.folders || []).some(f => sameDir(f, cwd))) return w;
+    return null;
+  }
+
+  waitForTap(match, ms = 30000) {
+    return new Promise((resolve, reject) => {
+      for (const t of this.live.taps.values()) if (t.alive && match(t)) return resolve(t);
+      const onTap = t => { if (match(t)) { done(); resolve(t); } };
+      const timer = setTimeout(() => { done(); reject(new Error('VS Code opened the session, but Claude did not start in time. Check VS Code.')); }, ms);
+      const done = () => { clearTimeout(timer); this.live.removeListener('tap', onTap); };
+      this.live.on('tap', onTap);
+    });
+  }
+
+  /** Make sure a session is running somewhere we can drive it: VS Code first, the bridge as fallback. */
+  async ensureLive(key, opts = {}) {
+    if (!KEY_RE.test(key)) throw new Error('Bad session id');
+    const d = this.driverFor(key);
+    if (d) return d;
+    if (key.startsWith('tap-') || key.startsWith('new-')) throw new Error('That session has closed');
+    const s = this.session(key);
+    if (s.kind === 'terminal' && s.live && s.state !== 'ended') throw new Error('This session is running in a terminal. Reply and approve from here; change its model or mode in the terminal.');
+    if (!s.cwd || !fs.existsSync(s.cwd)) throw new Error(`Can't find the folder for this session (${s.cwd || 'unknown'})`);
+    for (const p of [...this.pending.values()]) if (p.sessionId === key && p.kind === 'waiting') this.deliver(p, { release: true }, 'reopened');
+    const w = this.syncEnabled() && this.windowFor(s.cwd);
+    if (w) {
+      this.toast('Opening the session in VS Code…');
+      const waiting = this.waitForTap(t => t.sessionId === key);
+      await w.openSession(key);
+      return waiting;
+    }
+    return this.startOwned({ cwd: s.cwd, resume: key, ...opts });
+  }
+
+  // ================================================================ phone sessions (bridge-run)
+  async startOwned({ cwd, resume, text, model, effort, permissionMode }) {
+    const key = resume || 'new-' + rid();
+    const o = new OwnedSession({ claudePath: this.claudePath, cwd, resume, model, effort, permissionMode, allowBypass: this.opts.allowBypass, log: this.log });
+    o.firstText = text;
+    o.startKey = key;
+    this.owned.set(key, o);
+    this.attachOwned(o, resume ? null : key);
+    if (resume) { const s = this.session(resume, { cwd }); s.kind = 'phone'; s.live = true; s.lastEvent = Date.now(); this.dropTail(resume); }
+    this.broadcastState();
+    try { await o.start(); }
+    catch (e) { this.owned.delete(key); o.close(); throw new Error(`Could not start Claude: ${e.message}${o.stderr ? ' — ' + o.stderr.trim().split('\n').pop() : ''}`); }
+    if (text) o.send(text);
+    return o;
+  }
+
   attachOwned(o, startKey) {
-    const ready = (id, prev) => {
-      if (startKey) { this.owned.delete(startKey); }
+    o.on('session', (id, prev) => {
+      if (startKey) this.owned.delete(startKey);
       if (prev) this.owned.delete(prev);
       this.owned.set(id, o);
       this.dropTail(id);
-      const s = this.session(id, { cwd: o.cwd, live: true, lastEvent: Date.now() });
+      const s = this.session(id, { cwd: o.cwd });
+      s.kind = 'phone'; s.live = true; s.lastEvent = Date.now();
       if (!s.title && o.firstText) s.title = o.firstText.replace(/\s+/g, ' ').slice(0, 120);
       if (startKey && o.firstText) this.echoUser(id, o.firstText, false);
       if (prev) this.broadcast('redirect', { from: prev, to: id });
       if (startKey) this.broadcast('started', { key: startKey, sessionId: id });
       this.broadcastState();
-    };
-    o.on('session', (id, prev) => ready(id, prev || null));
+    });
     o.on('change', () => this.broadcastState());
     o.on('notice', t => this.toast(t));
     o.on('entry', m => {
       if (m.parent_tool_use_id || !o.sessionId) return;
+      const isToolResult = m.type === 'user' && Array.isArray(m.message && m.message.content) && m.message.content.some(c => c.type === 'tool_result');
+      if (m.type === 'user' && !isToolResult) return;   // we echo the user's own messages ourselves
       const e = T.normalize({ ...m, uuid: m.uuid || 'o-' + rid(), timestamp: m.timestamp || new Date().toISOString() });
-      if (e) { this.bufferEntry(o.sessionId, e); this.broadcast('entries', { sessionId: o.sessionId, entries: [e] }); }
-      const s = this.sessions.get(o.sessionId); if (s) s.lastEvent = Date.now();
+      if (e) this.pushEntries(o.sessionId, [e]);
     });
-    o.on('delta', ev => {
-      if (!o.sessionId || !ev) return;
-      if (ev.type === 'message_start') this.broadcast('delta', { sessionId: o.sessionId, k: 'reset' });
-      else if (ev.type === 'content_block_delta' && ev.delta) {
-        if (ev.delta.type === 'text_delta') this.broadcast('delta', { sessionId: o.sessionId, k: 'text', text: ev.delta.text });
-        else if (ev.delta.type === 'thinking_delta') this.broadcast('delta', { sessionId: o.sessionId, k: 'thinking', text: ev.delta.thinking });
-      }
-    });
+    o.on('delta', ev => { if (o.sessionId) this.forwardDelta(o.sessionId, ev); });
     o.on('permission', (requestId, req) => {
       const sid = o.sessionId;
       if (!sid) { o.respond(requestId, { behavior: 'deny', message: 'Session not ready' }); return; }
       const kind = req.tool_name === 'AskUserQuestion' ? 'question' : 'permission';
-      this.addPending(kind, sid, {
-        tool: req.tool_name, rawInput: req.input || {}, input: T.clipInput(req.input || {}),
-        rawSuggestions: req.permission_suggestions || null,
-        suggestions: (req.permission_suggestions || []).map(describeSuggestion),
-        reason: req.decision_reason || null, ownedReq: requestId,
-      }, decision => {
+      this.addPending(kind, sid, { ...this.permissionFields(req), ownedReq: requestId, noTimeout: true }, decision => {
         if (o.state === 'exited') return;
         try { o.respond(requestId, decision || { behavior: 'deny', message: 'The request was cancelled.' }); } catch { /* exited */ }
       });
     });
-    o.on('cancel', requestId => {
-      for (const p of [...this.pending.values()]) if (p.ownedReq === requestId) { this.pending.delete(p.id); clearTimeout(p._timer); this.broadcast('resolved', { id: p.id, why: 'withdrawn' }); }
-      this.broadcastState();
-    });
+    o.on('cancel', requestId => { for (const p of [...this.pending.values()]) if (p.ownedReq === requestId) this.dropPending(p, 'withdrawn'); });
     o.on('result', m => {
-      if (m.is_error && m.subtype !== 'error_during_execution') this.toast(`Claude: ${m.result || m.subtype}`, 'error');
-      if (o.sessionId) this.broadcast('turn-end', { sessionId: o.sessionId, cost: o.cost, usage: m.usage || null, duration: m.duration_ms });
+      const s = o.sessionId && this.sessions.get(o.sessionId);
+      if (m.is_error && m.subtype !== 'error_during_execution' && m.result) this.toast(`Claude: ${String(m.result).slice(0, 300)}`, 'error');
+      if (o.sessionId) this.broadcast('turn-end', { sessionId: o.sessionId, cost: o.cost, duration: m.duration_ms, ok: !m.is_error, title: s && s.title });
       this.broadcastState();
     });
     o.on('error', err => this.toast(`Could not start claude (${this.claudePath}): ${err.message}`, 'error'));
     o.on('exit', (code, stderr) => {
       for (const [k, v] of this.owned) if (v === o) this.owned.delete(k);
-      for (const p of [...this.pending.values()]) if (p.ownedReq && p.sessionId === o.sessionId) this.cancelPending(p, 'session exited');
-      if (o.sessionId) {
-        const s = this.sessions.get(o.sessionId);
-        if (s) { s.state = 'idle'; s.live = false; }
-        this.broadcast('turn-end', { sessionId: o.sessionId });
-      }
+      for (const p of [...this.pending.values()]) if (p.ownedReq && p.sessionId === o.sessionId) this.dropPending(p, 'session exited');
+      if (o.sessionId) { const s = this.sessions.get(o.sessionId); if (s && !this.tapFor(o.sessionId)) { s.state = 'idle'; s.live = false; } this.broadcast('turn-end', { sessionId: o.sessionId }); }
       if (code && code !== 143 && code !== 130) this.toast(`claude exited (${code})${stderr ? ': ' + stderr.trim().split('\n').slice(-2).join(' ').slice(0, 300) : ''}`, 'error');
       this.broadcastState();
     });
   }
 
-  async ensureOwned(sessionId, opts = {}) {
-    const existing = this.ownedFor(sessionId);
-    if (existing) return existing;
-    const s = this.session(sessionId);
-    if (!s.cwd || !fs.existsSync(s.cwd)) throw new Error(`Can't find the folder for this session (${s.cwd || 'unknown'})`);
-    // If the desktop session is parked waiting for a reply, let it finish first.
-    for (const p of [...this.pending.values()]) if (p.sessionId === sessionId && p.kind === 'waiting') this.deliver(p, { release: true }, 'taken over');
-    const o = new OwnedSession({ claudePath: this.claudePath, cwd: s.cwd, resume: sessionId, model: opts.model, effort: opts.effort, permissionMode: opts.permissionMode, allowBypass: this.opts.allowBypass, log: this.log });
-    this.owned.set(sessionId, o);
-    this.attachOwned(o, null);
-    this.dropTail(sessionId);
-    this.broadcastState();
-    try { await o.start(); }
-    catch (e) { this.owned.delete(sessionId); o.close(); throw new Error(`Could not start Claude: ${e.message}${o.stderr ? ' — ' + o.stderr.trim().split('\n').pop() : ''}`); }
-    s.live = true;
-    this.broadcastState();
-    return o;
-  }
-
+  // ================================================================ phone actions
   async startNew({ cwd, text, model, effort, permissionMode }) {
-    if (!cwd || !fs.existsSync(cwd)) throw new Error(`Folder not found: ${cwd}`);
-    const key = 'new-' + rid();
-    const o = new OwnedSession({ claudePath: this.claudePath, cwd, model, effort, permissionMode, allowBypass: this.opts.allowBypass, log: this.log });
-    o.firstText = text;
-    this.owned.set(key, o);
-    this.attachOwned(o, key);
-    try { await o.start(); }
-    catch (e) { this.owned.delete(key); o.close(); throw new Error(`Could not start Claude: ${e.message}${o.stderr ? ' — ' + o.stderr.trim().split('\n').pop() : ''}`); }
-    if (text) o.send(text);
-    return key;
+    let st;
+    try { st = fs.statSync(cwd); } catch { st = null; }
+    if (!cwd || !path.isAbsolute(cwd) || !st || !st.isDirectory()) throw new Error(`Folder not found: ${cwd}`);
+    if (permissionMode && !MODES.includes(permissionMode)) throw new Error('Unknown permission mode');
+    if (permissionMode === 'bypassPermissions' && !this.opts.allowBypass) throw new Error('Bypass permissions mode is turned off in VS Code settings');
+    if (effort && !EFFORTS.includes(effort)) throw new Error('Unknown effort level');
+    const w = this.syncEnabled() && this.windowFor(cwd);
+    if (w) {
+      const since = Date.now();
+      const waiting = this.waitForTap(t => !t.sessionId && sameDir(t.state.cwd, cwd) && t.createdAt >= since - 500);
+      await w.newSession();
+      const tap = await waiting;
+      try {
+        if (model && model !== 'default') await tap.control('apply_flag_settings', { settings: { model } });
+        if (effort) { await tap.control('apply_flag_settings', { settings: { effortLevel: effort } }); this.session(tap.key).effort = effort; }
+        if (permissionMode && permissionMode !== 'default') await tap.control('set_permission_mode', { mode: permissionMode });
+      } catch (e) { this.toast(`Started, but a setting failed: ${e.message}`, 'error'); }
+      const s = this.session(tap.key);
+      if (text) { s.title = s.title || text.replace(/\s+/g, ' ').slice(0, 120); await tap.send(text); }
+      // Hand the phone the real session id (assigned on the first turn), not the temporary key.
+      for (let i = 0; i < 50 && !tap.sessionId && tap.alive; i++) await new Promise(r => setTimeout(r, 100));
+      this.broadcastState();
+      return { sessionId: tap.key, where: 'vscode' };
+    }
+    const o = await this.startOwned({ cwd, text, model: model === 'default' ? undefined : model, effort, permissionMode });
+    return { key: o.startKey, where: 'phone' };
   }
 
-  async sendMessage(sessionId, text, opts = {}) {
-    const o = this.ownedFor(sessionId);
-    if (o) { o.send(text); this.echoUser(sessionId, text, false); this.broadcastState(); return 'sent'; }
-    const s = this.session(sessionId);
-    const waiting = [...this.pending.values()].find(p => p.sessionId === sessionId && p.kind === 'waiting');
-    if (waiting) { this.resolvePending(waiting.id, { action: 'message', text }); return 'delivered'; }
-    if (s.live && (s.state === 'running' || s.state === 'needs-you')) {
-      s.queue.push(text);
-      this.echoUser(sessionId, text);
-      this.broadcastState();
-      return 'queued';
+  async sendMessage(key, text, images) {
+    const content = buildContent(text, images);
+    const tap = this.tapFor(key);
+    if (tap) { await tap.send(text, content); this.broadcastState(); return 'sent'; }
+    const o = this.ownedFor(key);
+    if (o) { o.send(content); this.echoUser(key, text || '[image]', false); this.broadcastState(); return 'sent'; }
+    const s = this.session(key);
+    const waiting = [...this.pending.values()].find(p => p.sessionId === key && p.kind === 'waiting');
+    if (waiting && text) { this.resolvePending(waiting.id, { action: 'message', text }); return 'delivered'; }
+    if (s.kind === 'terminal' && s.live && (s.state === 'running' || s.state === 'needs-you') && text) {
+      s.queue.push(text); this.echoUser(key, text); this.broadcastState(); return 'queued';
     }
-    const owned = await this.ensureOwned(sessionId, opts);
-    owned.send(text);
-    this.echoUser(sessionId, text, false);
+    const d = await this.ensureLive(key);
+    if (d.kind === 'tap') { await d.send(text, content); return 'opened'; }
+    d.send(content); this.echoUser(key, text || '[image]', false);
     return 'resumed';
   }
 
-  async control(sessionId, action, value) {
-    if (action === 'interrupt') return this.stopSession(sessionId);
-    const o = this.ownedFor(sessionId) || await this.ensureOwned(sessionId);
+  async control(key, action, value) {
+    if (action === 'interrupt') return this.stopSession(key);
+    const d = await this.ensureLive(key);
+    const s = this.session(key);
+    const isTap = d.kind === 'tap';
     switch (action) {
-      case 'model': await o.setModel(value); return { model: o.model };
-      case 'effort': await o.setEffort(value); return { effort: o.effort };
-      case 'mode':
-        if (!MODES.includes(value)) throw new Error('unknown mode');
-        await o.setPermissionMode(value); return { permissionMode: o.permissionMode };
-      case 'context': return o.contextUsage();
-      case 'release': o.close(); return { ok: true };
-      default: throw new Error('unknown action');
+      case 'model': {
+        const model = !value || value === 'default' ? null : String(value).slice(0, 100);
+        if (isTap) { await d.control('apply_flag_settings', { settings: { model } }); if (model) d.state.model = model; }
+        else await d.setModel(model);
+        s.model = model; this.broadcastState(); return { model };
+      }
+      case 'effort': {
+        const level = value ? String(value) : null;
+        if (level && !EFFORTS.includes(level)) throw new Error('Unknown effort level');
+        await d.control('apply_flag_settings', { settings: { effortLevel: level } });
+        s.effort = level; if (!isTap) d.effort = level; this.broadcastState(); return { effort: level };
+      }
+      case 'mode': {
+        if (!MODES.includes(value)) throw new Error('Unknown mode');
+        if (value === 'bypassPermissions' && !this.opts.allowBypass) throw new Error('Bypass permissions mode is turned off in VS Code settings');
+        const r = await d.control('set_permission_mode', { mode: value });
+        const mode = (r && r.mode) || value;
+        if (isTap) d.state.permissionMode = mode; else d.permissionMode = mode;
+        this.broadcastState(); return { permissionMode: mode };
+      }
+      case 'context': return d.control('get_context_usage', {}, 20000);
+      case 'mcp': return d.control('mcp_status', {}, 20000);
+      case 'mcp_toggle': {
+        if (!value || typeof value.name !== 'string') throw new Error('Missing server name');
+        return d.control('mcp_toggle', { serverName: value.name.slice(0, 200), enabled: !!value.enabled }, 30000);
+      }
+      case 'background': return d.control('background_tasks', {}, 10000);
+      case 'rename': {
+        const title = String(value || '').trim().slice(0, 200);
+        if (!title) throw new Error('Empty title');
+        await d.control('rename_session', { title, source: 'remote' }, 10000).catch(() => null);
+        s.title = title; this.broadcastState(); return { title };
+      }
+      case 'release':
+        if (isTap) throw new Error('This session lives in VS Code. Close its tab there.');
+        d.close(); return { ok: true };
+      default: throw new Error('Unknown action');
     }
   }
 
-  controls(sessionId) {
-    const o = this.ownedFor(sessionId);
-    if (!o || !o.info) return { owned: false };
-    return {
-      owned: true,
-      model: o.model, effort: o.effort, permissionMode: o.permissionMode, cost: o.cost,
-      models: (o.info.models || []).map(m => ({ value: m.value, resolved: m.resolvedModel || null, name: m.displayName, description: m.description, efforts: m.supportedEffortLevels || [], auto: !!m.supportsAutoMode })),
-      commands: (o.commands || []).map(c => ({ name: c.name, description: c.description, hint: c.argumentHint || '' })),
-      agents: (o.info.agents || []).map(a => a.name || a),
+  controls(key) {
+    const tap = this.tapFor(key);
+    const o = !tap && this.ownedFor(key);
+    const s = this.sessions.get(key) || {};
+    const info = tap ? tap.init : o && o.info ? { models: o.info.models, commands: o.commands, agents: o.info.agents, claude_code_version: o.info.claude_code_version } : null;
+    const base = {
+      controllable: !!(tap || o),
+      where: tap ? 'vscode' : o ? 'phone' : (s.kind === 'terminal' && s.live ? 'terminal' : null),
+      canOpenInVSCode: !!(s.cwd && this.syncEnabled() && this.windowFor(s.cwd)),
       modes: MODES.filter(m => m !== 'bypassPermissions' || this.opts.allowBypass),
-      account: o.info.account || null,
-      version: o.info.claude_code_version || null,
+      model: tap ? tap.state.model : o ? o.model : null, effort: s.effort || (o && o.effort) || null,
+      permissionMode: tap ? tap.state.permissionMode : o ? o.permissionMode : null, cost: o ? o.cost : s.cost,
+    };
+    if (!info) return base;
+    return {
+      ...base,
+      models: (info.models || []).map(m => ({ value: m.value, resolved: m.resolvedModel || null, name: m.displayName, description: m.description, efforts: m.supportedEffortLevels || [] })),
+      commands: (info.commands || []).map(c => ({ name: c.name, description: c.description, hint: c.argumentHint || '' })),
+      agents: info.agents || [],
+      version: info.claude_code_version || null,
     };
   }
 
-  stopSession(sessionId) {
-    const o = this.ownedFor(sessionId);
-    if (o) o.interrupt().catch(e => this.toast('Interrupt failed: ' + e.message, 'error'));
-    const s = this.sessions.get(sessionId);
-    if (s && !o && (s.state === 'running' || s.state === 'needs-you')) s.stopRequested = true;
+  stopSession(key) {
+    const d = this.driverFor(key);
+    if (d) (d.kind === 'tap' ? d.control('interrupt', {}, 10000) : d.interrupt()).catch(e => this.toast('Stop failed: ' + e.message, 'error'));
+    const s = this.sessions.get(key);
+    if (s && !d && (s.state === 'running' || s.state === 'needs-you')) s.stopRequested = true;
     for (const p of [...this.pending.values()]) {
-      if (p.sessionId !== sessionId) continue;
+      if (p.sessionId !== key) continue;
       if (p.kind === 'waiting') this.deliver(p, { release: true });
-      else this.resolvePending(p.id, { action: 'deny', interrupt: true, message: 'Stop' });
+      else if (!p.tapId) this.resolvePending(p.id, { action: 'deny', interrupt: true, message: 'Stop' });
     }
     this.broadcastState();
     return { ok: true };
   }
 
-  // ================================================================ hooks (mirrored sessions)
+  // ================================================================ hooks (terminal sessions)
   hookHold(kind, id, fields, res, convert) {
     return new Promise(resolve => {
       const p = this.addPending(kind, id, fields, decision => resolve(decision ? convert(decision) : null));
@@ -447,12 +694,14 @@ class Bridge extends EventEmitter {
 
   async onHook(ev, res) {
     const id = ev.session_id;
-    if (!id || this.ownedFor(id)) return null;
+    if (!id || typeof id !== 'string' || !KEY_RE.test(id)) return null;
+    // VS Code sessions run through the tap, bridge-run ones through the control channel.
+    if (this.driverFor(id)) return null;
+    // Sessions from the official VS Code extension that are not wrapped (sync off) are not ours to steer.
+    if (ev.cwd && !path.isAbsolute(String(ev.cwd))) return null;
     const route = this.away;
-    const s = this.session(id, {
-      cwd: ev.cwd, transcriptPath: ev.transcript_path, permissionMode: ev.permission_mode,
-      lastEvent: Date.now(), live: true,
-    });
+    const s = this.session(id, { cwd: ev.cwd, transcriptPath: ev.transcript_path, permissionMode: ev.permission_mode, lastEvent: Date.now() });
+    s.kind = 'terminal'; s.live = true;
     this.ensureTail(s);
 
     switch (ev.hook_event_name) {
@@ -461,19 +710,17 @@ class Bridge extends EventEmitter {
         if (ev.session_title) s.title = ev.session_title;
         this.broadcastState();
         return null;
-
       case 'UserPromptSubmit':
         s.state = 'running'; s.stopRequested = false;
         if (ev.session_title) s.title = ev.session_title;
         else if (!s.title && ev.prompt) s.title = String(ev.prompt).replace(/\s+/g, ' ').slice(0, 120);
         this.broadcastState();
         return null;
-
       case 'PreToolUse': {
         s.state = 'running';
         if (s.stopRequested) { s.stopRequested = false; this.broadcastState(); return { continue: false, stopReason: 'Stopped from phone (Claude Remote)' }; }
         if (ev.tool_name === 'AskUserQuestion' && route) {
-          return this.hookHold('question', id, { tool: ev.tool_name, rawInput: ev.tool_input || {}, input: ev.tool_input }, res, d => ({
+          return this.hookHold('question', id, this.permissionFields(ev), res, d => ({
             hookSpecificOutput: d.behavior === 'allow'
               ? { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: d.updatedInput }
               : { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: d.message },
@@ -487,35 +734,22 @@ class Bridge extends EventEmitter {
         this.broadcastState();
         return null;
       }
-
-      case 'PermissionRequest': {
-        if (!route) { s.state = 'needs-you'; this.broadcastState(); return null; }   // normal dialog at the desk
-        const input = ev.tool_input || {};
-        return this.hookHold('permission', id, {
-          tool: ev.tool_name, rawInput: input, input: T.clipInput(input),
-          rawSuggestions: ev.permission_suggestions || null,
-          suggestions: (ev.permission_suggestions || []).map(describeSuggestion),
-        }, res, d => ({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: d } }));
-      }
-
+      case 'PermissionRequest':
+        if (!route) { s.state = 'needs-you'; this.broadcastState(); return null; }
+        return this.hookHold('permission', id, this.permissionFields(ev), res, d => ({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: d } }));
       case 'PostToolUse':
-        s.state = 'running';
-        this.broadcastState();
-        return null;
-
+        s.state = 'running'; this.broadcastState(); return null;
       case 'Notification':
-        this.toast(ev.message || 'Claude needs your attention', 'attention');
-        this.emit('notification', { sessionId: id, message: ev.message });
+        this.toast(ev.message ? String(ev.message).slice(0, 300) : 'Claude needs your attention', 'attention');
         return null;
-
       case 'Stop': {
         s.state = 'idle';
         if (s.queue.length) {
           const msgs = s.queue.splice(0);
-          s.state = 'running';
-          this.broadcastState();
+          s.state = 'running'; this.broadcastState();
           return { decision: 'block', reason: `New message from the user (sent from their phone):\n\n${msgs.join('\n\n---\n\n')}` };
         }
+        this.broadcast('turn-end', { sessionId: id, title: s.title, ok: true });
         if (route) {
           return this.hookHold('waiting', id, { message: ev.last_assistant_message ? String(ev.last_assistant_message).slice(0, 2000) : null }, res,
             d => d.text ? { decision: 'block', reason: `New message from the user (sent from their phone):\n\n${d.text}` } : {});
@@ -523,7 +757,6 @@ class Bridge extends EventEmitter {
         this.broadcastState();
         return null;
       }
-
       case 'SessionEnd':
         s.state = 'ended'; s.live = false;
         for (const p of [...this.pending.values()]) if (p.sessionId === id) this.cancelPending(p, 'session ended');
@@ -534,28 +767,22 @@ class Bridge extends EventEmitter {
   }
 
   // ================================================================ http
-  json(res, code, obj) {
-    res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  json(res, code, obj, extra = {}) {
+    res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...SECURITY_HEADERS, ...(res.cors ? CORS : {}), ...extra });
     res.end(obj == null ? '' : JSON.stringify(obj));
   }
 
-  readBody(req, limit = 2 * 1024 * 1024) {
+  readBody(req, limit = 1024 * 1024) {
     return new Promise((resolve, reject) => {
       let size = 0; const chunks = [];
-      req.on('data', c => { size += c.length; if (size > limit) { reject(new Error('body too large')); req.destroy(); } else chunks.push(c); });
+      req.on('data', c => { size += c.length; if (size > limit) { reject(Object.assign(new Error('Request too large'), { status: 413 })); req.destroy(); } else chunks.push(c); });
       req.on('end', () => {
         const raw = Buffer.concat(chunks).toString('utf8');
         if (!raw) return resolve({});
-        try { resolve(JSON.parse(raw)); } catch { reject(new Error('invalid JSON')); }
+        try { const v = JSON.parse(raw); resolve(v && typeof v === 'object' ? v : {}); } catch { reject(Object.assign(new Error('Invalid JSON'), { status: 400 })); }
       });
       req.on('error', reject);
     });
-  }
-
-  authed(req, url) {
-    const h = req.headers.authorization || '';
-    const tok = h.startsWith('Bearer ') ? h.slice(7) : url.searchParams.get('token');
-    return safeEqual(tok || '', this.opts.token);
   }
 
   async route(req, res) {
@@ -563,7 +790,7 @@ class Bridge extends EventEmitter {
     const p = url.pathname;
 
     if (p === '/hook' && req.method === 'POST') {
-      if (!isLoopback(req.socket.remoteAddress) || !safeEqual(req.headers['x-claude-remote'] || '', this.opts.hookToken)) return this.json(res, 403, { error: 'forbidden' });
+      if (!isLoopback(req.socket.remoteAddress) || !eq(req.headers['x-claude-remote'] || '', this.auth.hookToken)) return this.json(res, 403, { error: 'forbidden' });
       const ev = await this.readBody(req, 32 * 1024 * 1024);
       const out = req.headers['x-claude-remote-owned'] === '1' ? null : await this.onHook(ev, res);
       if (res.destroyed) return;
@@ -572,19 +799,42 @@ class Bridge extends EventEmitter {
     }
 
     if (p.startsWith('/api/')) {
-      if (p === '/api/ping') return this.json(res, 200, { ok: true, app: 'claude-remote' });
-      if (!this.authed(req, url)) return this.json(res, 401, { error: 'bad token' });
+      res.cors = true;
+      if (req.method === 'OPTIONS') { res.writeHead(204, { ...CORS, ...SECURITY_HEADERS }); res.end(); return; }
+      if (p === '/api/ping') return this.json(res, 200, { ok: true, app: 'claude-remote', version: 2 });
+      const ip = clean(req.socket.remoteAddress);
+      if (p === '/api/pair' && req.method === 'POST') {
+        const b = await this.readBody(req, 4096);
+        try {
+          const r = this.auth.pair(b.code, b.name, ip);
+          this.log(`paired device "${r.device.name}" from ${ip}`);
+          this.emit('devices'); this.emit('paired', r.device);
+          return this.json(res, 200, r);
+        } catch (e) { return this.json(res, e.status || 400, { error: e.message }); }
+      }
+      const h = req.headers.authorization || '';
+      const tok = h.startsWith('Bearer ') ? h.slice(7) : url.searchParams.get('token');
+      const who = this.auth.check(tok || '', ip, isLoopback(req.socket.remoteAddress));
+      if (!who) {
+        if (this.auth.isBlocked(ip)) return this.json(res, 429, { error: 'Too many failed attempts. Try again later.' });
+        this.auth.failed(ip);
+        return this.json(res, 401, { error: 'Not paired' });
+      }
+      req.who = who;
       try { return await this.api(req, res, url); }
-      catch (e) { return this.json(res, 400, { error: e.message }); }
+      catch (e) { return this.json(res, e.status || 400, { error: e.message }); }
     }
 
+    if (req.method !== 'GET' && req.method !== 'HEAD') return this.json(res, 405, { error: 'method not allowed' });
     const rel = p === '/' ? '/index.html' : p;
-    const file = path.normalize(path.join(WEB_DIR, rel));
+    let file;
+    try { file = path.normalize(path.join(WEB_DIR, decodeURIComponent(rel))); } catch { return this.json(res, 400, { error: 'bad path' }); }
     if (!file.startsWith(WEB_DIR + path.sep)) return this.json(res, 404, { error: 'not found' });
     fs.readFile(file, (err, data) => {
       if (err) return this.json(res, 404, { error: 'not found' });
-      res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
-      res.end(data);
+      const ext = path.extname(file);
+      res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': 'no-cache', ...SECURITY_HEADERS, ...(ext === '.html' ? { 'Content-Security-Policy': PAGE_CSP } : {}) });
+      res.end(req.method === 'HEAD' ? undefined : data);
     });
   }
 
@@ -592,61 +842,117 @@ class Bridge extends EventEmitter {
     const p = url.pathname, m = req.method;
     let mm;
     if (p === '/api/stream' && m === 'GET') {
-      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no', ...SECURITY_HEADERS, ...CORS });
       res.write('retry: 2000\n\n');
+      res.deviceId = req.who.kind === 'device' ? req.who.device.id : 'local';
+      res.clientId = rid();
+      res.watch = url.searchParams.get('watch') || null;
       this.clients.add(res);
+      this.send(res, 'hello', { clientId: res.clientId, host: os.hostname(), version: 2 });
       this.send(res, 'state', this.snapshot());
       res.on('close', () => { this.clients.delete(res); this.broadcastState(); });
       this.broadcastState();
       return;
     }
     if (p === '/api/state' && m === 'GET') return this.json(res, 200, this.snapshot());
+    if (p === '/api/watch' && m === 'POST') {
+      const b = await this.readBody(req, 4096);
+      const c = [...this.clients].find(x => x.clientId === b.clientId);
+      if (!c) return this.json(res, 404, { error: 'stream not found' });
+      if (b.sessionId !== null && (typeof b.sessionId !== 'string' || !/^[\w*-]{1,80}$/.test(b.sessionId))) return this.json(res, 400, { error: 'bad session' });
+      c.watch = b.sessionId;
+      return this.json(res, 200, { ok: true });
+    }
+    if (p === '/api/me' && m === 'GET') return this.json(res, 200, { kind: req.who.kind, device: req.who.kind === 'device' ? { id: req.who.device.id, name: req.who.device.name } : null });
     if (p === '/api/recent' && m === 'GET') return this.json(res, 200, { sessions: T.listRecent(40) });
     if (p === '/api/folders' && m === 'GET') {
-      const set = new Set(this.opts.workspaceFolders ? this.opts.workspaceFolders() : []);
+      const set = new Set();
+      for (const w of this.windowAgents.values()) for (const f of w.folders || []) set.add(f);
+      for (const f of (this.opts.workspaceFolders ? this.opts.workspaceFolders() : [])) set.add(f);
       for (const r of T.listRecent(60)) if (r.cwd) set.add(r.cwd);
-      return this.json(res, 200, { folders: [...set].filter(f => { try { return fs.statSync(f).isDirectory(); } catch { return false; } }) });
+      const out = [...set].filter(f => { try { return fs.statSync(f).isDirectory(); } catch { return false; } })
+        .map(f => ({ path: f, vscode: !!(this.syncEnabled() && this.windowFor(f)) }))
+        .sort((a, b) => (b.vscode ? 1 : 0) - (a.vscode ? 1 : 0));
+      return this.json(res, 200, { folders: out });
     }
     if (p === '/api/away' && m === 'POST') { const b = await this.readBody(req); this.setAway(!!b.on); return this.json(res, 200, { away: this.away }); }
+    if (p === '/api/pairing-code' && m === 'POST') {
+      if (req.who.kind !== 'local') return this.json(res, 403, { error: 'Only this computer can create pairing codes' });
+      return this.json(res, 200, this.auth.newPairingCode());
+    }
+    if (p === '/api/devices' && m === 'GET') return this.json(res, 200, { devices: this.auth.devices(), me: req.who.kind === 'device' ? req.who.device.id : null });
+    if ((mm = p.match(/^\/api\/devices\/(\w{1,40})$/)) && m === 'DELETE') {
+      const ok = this.auth.revoke(mm[1]);
+      if (ok) { this.dropDevice(mm[1]); this.emit('devices'); }
+      return this.json(res, ok ? 200 : 404, ok ? { ok: true } : { error: 'not found' });
+    }
 
-    if ((mm = p.match(/^\/api\/sessions\/([\w-]+)\/transcript$/)) && m === 'GET') {
-      const s = this.session(mm[1]);
-      if (!s.transcriptPath) s.transcriptPath = T.findTranscript(s.id);
+    if ((mm = p.match(/^\/api\/sessions\/([A-Za-z0-9][\w-]{0,79})\/transcript$/)) && m === 'GET') {
+      const key = mm[1];
+      const s = this.session(key);
+      if (!s.transcriptPath && !key.startsWith('tap-') && !key.startsWith('new-')) s.transcriptPath = T.findTranscript(key);
       this.ensureTail(s);
       const limit = Math.min(parseInt(url.searchParams.get('limit') || '300', 10) || 300, 2000);
       let { entries } = s.transcriptPath ? T.readTranscript(s.transcriptPath, limit) : { entries: [] };
-      entries = this.mergeBuffered(s.id, entries);
-      return this.json(res, 200, { session: this.publicSession(s), entries, controls: this.controls(s.id), pending: [...this.pending.values()].filter(x => x.sessionId === s.id).map(x => this.publicPending(x)) });
+      entries = this.mergeBuffered(key, entries);
+      return this.json(res, 200, { session: this.publicSession(s), entries, controls: this.controls(key), pending: [...this.pending.values()].filter(x => x.sessionId === key).map(x => this.publicPending(x)) });
     }
-    if ((mm = p.match(/^\/api\/sessions\/([\w-]+)\/controls$/)) && m === 'GET') return this.json(res, 200, this.controls(mm[1]));
-    if ((mm = p.match(/^\/api\/sessions\/([\w-]+)\/message$/)) && m === 'POST') {
-      const b = await this.readBody(req);
-      if (!b.text || !String(b.text).trim()) return this.json(res, 400, { error: 'empty message' });
-      return this.json(res, 200, { result: await this.sendMessage(mm[1], String(b.text), b) });
+    if ((mm = p.match(/^\/api\/sessions\/([A-Za-z0-9][\w-]{0,79})\/controls$/)) && m === 'GET') return this.json(res, 200, this.controls(mm[1]));
+    if ((mm = p.match(/^\/api\/sessions\/([A-Za-z0-9][\w-]{0,79})\/message$/)) && m === 'POST') {
+      const b = await this.readBody(req, 30 * 1024 * 1024);
+      const text = typeof b.text === 'string' ? b.text.slice(0, 200000) : '';
+      if (!text.trim() && !(Array.isArray(b.images) && b.images.length)) return this.json(res, 400, { error: 'Empty message' });
+      return this.json(res, 200, { result: await this.sendMessage(mm[1], text, b.images) });
     }
-    if ((mm = p.match(/^\/api\/sessions\/([\w-]+)\/takeover$/)) && m === 'POST') {
-      const b = await this.readBody(req);
-      await this.ensureOwned(mm[1], b);
-      return this.json(res, 200, this.controls(mm[1]));
+    if ((mm = p.match(/^\/api\/sessions\/([A-Za-z0-9][\w-]{0,79})\/open$/)) && m === 'POST') {
+      const d = await this.ensureLive(mm[1]);
+      return this.json(res, 200, { where: d.kind === 'tap' ? 'vscode' : 'phone', controls: this.controls(mm[1]) });
     }
-    if ((mm = p.match(/^\/api\/sessions\/([\w-]+)\/control$/)) && m === 'POST') {
+    if ((mm = p.match(/^\/api\/sessions\/([A-Za-z0-9][\w-]{0,79})\/control$/)) && m === 'POST') {
       const b = await this.readBody(req);
-      const r = await this.control(mm[1], b.action, b.value);
-      this.broadcastState();
+      const r = await this.control(mm[1], String(b.action || ''), b.value);
       return this.json(res, 200, r || { ok: true });
     }
-    if ((mm = p.match(/^\/api\/sessions\/([\w-]+)\/stop$/)) && m === 'POST') return this.json(res, 200, this.stopSession(mm[1]));
+    if ((mm = p.match(/^\/api\/sessions\/([A-Za-z0-9][\w-]{0,79})\/stop$/)) && m === 'POST') return this.json(res, 200, this.stopSession(mm[1]));
     if (p === '/api/sessions' && m === 'POST') {
       const b = await this.readBody(req);
-      if (!b.cwd) return this.json(res, 400, { error: 'Pick a folder' });
-      return this.json(res, 200, { key: await this.startNew({ cwd: b.cwd, text: b.text ? String(b.text) : '', model: b.model, effort: b.effort, permissionMode: b.permissionMode }) });
+      if (!b.cwd || typeof b.cwd !== 'string') return this.json(res, 400, { error: 'Pick a folder' });
+      return this.json(res, 200, await this.startNew({ cwd: b.cwd, text: typeof b.text === 'string' ? b.text.slice(0, 200000) : '', model: typeof b.model === 'string' ? b.model.slice(0, 100) : undefined, effort: b.effort || undefined, permissionMode: b.permissionMode || undefined }));
     }
-    if ((mm = p.match(/^\/api\/pending\/(\w+)$/)) && m === 'POST') {
-      const ok = this.resolvePending(mm[1], await this.readBody(req));
+    if ((mm = p.match(/^\/api\/pending\/(\w{1,40})$/)) && m === 'POST') {
+      const ok = this.resolvePending(mm[1], await this.readBody(req, 4 * 1024 * 1024));
       return this.json(res, ok ? 200 : 404, ok ? { ok: true } : { error: 'Already answered' });
     }
     return this.json(res, 404, { error: 'not found' });
   }
+
+  dropDevice(id) {
+    for (const c of [...this.clients]) if (c.deviceId === id) { try { c.end(); } catch { /* ignore */ } this.clients.delete(c); }
+  }
+  revokeAllDevices() {
+    this.auth.revokeAll();
+    for (const c of [...this.clients]) if (c.deviceId !== 'local') { try { c.end(); } catch { /* ignore */ } this.clients.delete(c); }
+    this.emit('devices');
+  }
+}
+
+function sanitizeAnswers(a) {
+  const out = {};
+  if (!a || typeof a !== 'object') return out;
+  for (const [k, v] of Object.entries(a).slice(0, 20)) out[String(k).slice(0, 2000)] = String(v).slice(0, 4000);
+  return out;
+}
+
+function buildContent(text, images) {
+  const content = [];
+  for (const img of (Array.isArray(images) ? images : []).slice(0, 6)) {
+    if (!img || !IMAGE_TYPES.has(img.media_type) || typeof img.data !== 'string') throw Object.assign(new Error('Unsupported image'), { status: 400 });
+    if (img.data.length > 7 * 1024 * 1024) throw Object.assign(new Error('Image too large (max 5 MB)'), { status: 413 });
+    if (!/^[A-Za-z0-9+/]+=*$/.test(img.data)) throw Object.assign(new Error('Bad image data'), { status: 400 });
+    content.push({ type: 'image', source: { type: 'base64', media_type: img.media_type, data: img.data } });
+  }
+  if (text) content.push({ type: 'text', text });
+  return content.length === 1 && content[0].type === 'text' ? text : content;
 }
 
 module.exports = { Bridge };

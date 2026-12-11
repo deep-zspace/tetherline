@@ -19,6 +19,7 @@ class OwnedSession extends EventEmitter {
   constructor(opts) {
     super();
     this.opts = opts;
+    this.kind = 'owned';
     this.sessionId = opts.resume || null;
     this.cwd = opts.cwd;
     this.state = 'starting';       // starting | idle | running | exited
@@ -38,10 +39,10 @@ class OwnedSession extends EventEmitter {
     const o = this.opts;
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--input-format', 'stream-json',
       '--permission-prompt-tool=stdio', '--include-partial-messages', '--thinking-display', 'summarized'];
-    if (o.resume) args.push('--resume', o.resume);
-    if (o.model) args.push('--model', o.model);
-    if (o.effort) args.push('--effort', o.effort);
-    if (o.permissionMode && o.permissionMode !== 'default') args.push('--permission-mode', o.permissionMode);
+    if (o.resume) args.push(`--resume=${o.resume}`);
+    if (o.model) args.push(`--model=${o.model}`);
+    if (o.effort) args.push(`--effort=${o.effort}`);
+    if (o.permissionMode && o.permissionMode !== 'default') args.push(`--permission-mode=${o.permissionMode}`);
     if (o.allowBypass) args.push('--allow-dangerously-skip-permissions');
     const env = {};
     for (const [k, v] of Object.entries(process.env)) if (!SESSION_ENV.test(k)) env[k] = v;

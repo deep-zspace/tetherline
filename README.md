@@ -1,54 +1,56 @@
 # Claude Remote
 
-Control Claude Code on your computer from your phone, on **any provider**: Amazon Bedrock, Google Vertex, or the Anthropic API. Like Remote Control, but self-hosted, with nothing going through anyone else's servers.
+Control Claude Code on your computer from your phone, on **any provider**: Amazon Bedrock, Google Vertex or the Anthropic API. It works like Remote Control, but self-hosted, with nothing going through anyone else's servers.
 
-- **Full control from the phone:** model, effort, permission mode (ask / accept edits / plan / auto), every slash command, skill and plugin, stop, compact, context usage
-- **Approvals:** edit diffs, Bash commands, plan review ("Ready to code?"), Claude's multiple-choice questions
-- **Live streaming** of Claude's text and thinking, tool calls with results, todo lists, cost
-- **Voice input:** native speech recognition in the Android app
-- **Desktop sessions too:** sessions running in the official Claude Code VS Code extension or the terminal show up live, and you can approve, reply or take them over from the phone
-- Light and dark themes that look and feel like the Claude app. On a desktop browser, the app is shown in a phone frame.
+**Live-synced with the Claude Code VS Code extension.** Your phone and the VS Code Claude tab drive the *same* session, at the same time:
+
+- Messages typed on the phone show up in the VS Code chat, and the reverse.
+- Approvals (edits, commands, plans, Claude's questions) appear on both devices; whichever you answer first wins, and the other one closes.
+- Model, effort and permission mode changes (Ask, Accept edits, Plan, Auto) apply to the open session.
+- Slash commands, skills and plugins all work, plus compact, context usage, MCP server toggles, Stop and Ctrl+B background.
+- Live streaming text and thinking, tool calls with diffs, todo lists and cost.
+- Voice input (native in the Android app) and photo attachments.
+- Start a new session from the phone, or reopen a past one: it opens as a real Claude tab in VS Code.
+- Optional: mirror `claude` running in a terminal (hooks), with approvals and replies from the phone in Away mode.
 
 ```
- Phone (Android app / browser)                 Your computer
- ┌──────────────────────┐      HTTP + SSE      ┌──────────────────────────────────────────┐
- │ Claude Remote UI      │ ◄──────────────────► │ VS Code extension = bridge server :8765  │
- │ sessions · approvals  │   (Tailscale / LAN)  │   ├─ owned sessions: claude -p stream-json│
- │ model/effort/mode     │                      │   │   (full control channel)             │
- │ voice · notifications │                      │   └─ /hook ◄─ curl hooks in ~/.claude/    │
- └──────────────────────┘                      │        settings.json (every other session)│
-                                               └──────────────────────────────────────────┘
+ Phone app ──HTTP+SSE──► Bridge (inside VS Code) ◄──unix socket──► tap ◄──stdio──► claude  ◄── same process
+   (Tailscale / Wi-Fi)        :8765                                   ▲
+                                                                      └── VS Code Claude panel (stdio)
 ```
 
 ## How it works
 
-There are two ways a session can be connected.
+The official Claude Code extension has a setting, `claudeCode.claudeProcessWrapper`: an executable it launches `claude` through. Claude Remote sets it to a tiny wrapper (`~/.claude-remote/bin/claude-remote-wrap`) that runs **the tap** (`tap.js`). The tap starts the real `claude` and forwards every byte between it and the VS Code panel, unchanged. It also mirrors the conversation to the bridge and lets the bridge inject into that same process:
 
-1. **Owned sessions (full control).** When you start a session from the phone, or tap **Take full control**, the bridge runs `claude` itself. It uses the same binary, `~/.claude` settings, CLAUDE.md, MCP servers, skills and Bedrock config as everywhere else, over the CLI's `stream-json` control channel (the protocol the official Agent SDK uses). That channel supports `set_model`, effort, `set_permission_mode`, `interrupt`, slash commands, context usage and `can_use_tool` approvals, so the phone can do everything the desktop can. Sessions are normal Claude Code sessions: `claude --resume <id>` or the VS Code extension can pick them up again later.
+- **Phone messages** are written to Claude's input. The CLI echoes them (the extension runs it with `--replay-user-messages`), so the VS Code chat shows them.
+- **Permission prompts** go to both devices. When the phone answers, the tap answers Claude and closes the VS Code dialog, and drops VS Code's late reply.
+- **Controls** (`set_permission_mode`, `apply_flag_settings` for model and effort, `interrupt`, `get_context_usage`, `mcp_status`/`mcp_toggle`, `background_tasks`, `rename_session`) go over Claude Code's own control channel, the protocol the Agent SDK uses.
 
-2. **Mirrored sessions (hooks).** **Install hooks** adds small `curl` hooks to `~/.claude/settings.json`, so every Claude Code session (VS Code extension, terminal, JetBrains) reports to the bridge. The phone sees the live transcript. With **Away** on, approvals, questions and plan reviews come to the phone, and when Claude finishes a turn it waits for your reply from the phone (delivered through a Stop hook). Messages you send while Claude is working are fed in at its next step. If the bridge isn't running, the hooks silently do nothing.
+Live sync is always on. There's nothing to toggle: the extension keeps the setting in place for every window.
+
+Safety: if the bridge is down, the tap is a plain pipe. If the tap itself can't start, the wrapper runs `claude` directly. Anything that isn't a chat session (sign-in, probes, subcommands) passes straight through.
+
+When no VS Code window has the session's folder open, the bridge runs the session itself with the same `claude` binary, your settings, CLAUDE.md, MCP servers, skills and Bedrock config. When you later open that session in VS Code, the bridge copy closes and VS Code takes over, so it never forks.
 
 ## Install
-
-### 1. VS Code extension
 
 ```bash
 cd ~/data/projects/claude-remote && ./package-vsix.sh
 ```
 ```bash
-code --install-extension ~/data/projects/claude-remote/claude-remote-0.1.0.vsix
+code --install-extension ~/data/projects/claude-remote/claude-remote-0.2.0.vsix --force
 ```
 
-Reload VS Code. A **Remote** item appears in the status bar. Click it for the menu:
+Reload VS Code. Claude Remote then:
 
-- **Install / update Claude Code hooks** (needed only for mirroring desktop sessions; restart running Claude sessions afterwards)
-- **Pair a phone (QR code)**
-- **Away mode** (also `Ctrl+Alt+R`)
-- **Open Claude Remote panel in VS Code**: the same full-control UI, inside VS Code
+- starts the bridge,
+- turns on live sync for every Claude tab,
+- shows a **Remote** item in the status bar.
 
-No VS Code? Run the bridge directly: `node extension/bridge/standalone.js --install-hooks`.
+Claude tabs that were already open switch over after their current reply.
 
-### 2. Android app
+**Android app:**
 
 ```bash
 cd ~/data/projects/claude-remote/android && ./build.sh
@@ -57,36 +59,39 @@ cd ~/data/projects/claude-remote/android && ./build.sh
 adb install -r ~/data/projects/claude-remote/android/ClaudeRemote.apk
 ```
 
-(Or copy `ClaudeRemote.apk` to the phone and open it.) Then scan the **Android app** QR code from VS Code's pairing screen with the phone camera. It opens the app already paired.
+**Pair:** in VS Code, click **Remote** → **Pair a phone**. In the app, enter the address and the 6-digit code, or scan the QR code with the phone's camera app. A browser works too: open the address and enter the code.
 
-Instead of the app, you can open the **browser** QR link in Chrome and choose *Add to Home screen*. Voice then uses the keyboard's mic, because browsers only allow the speech API over HTTPS.
+**From anywhere:** use the Tailscale address (install Tailscale on the phone, same tailnet). On the same Wi-Fi, the LAN address works. If the phone can't connect, the laptop's firewall may be blocking port 8765:
 
-### 3. Reaching your computer from anywhere
-
-Use **Tailscale** (already on this machine): install it on the phone, sign in to the same tailnet, and pick the *Tailscale* address on the pairing screen. Traffic is end-to-end encrypted and works on cellular. On the same Wi-Fi, the LAN address works too.
+```bash
+sudo ufw allow from 10.0.0.0/24 to any port 8765 proto tcp
+```
 
 ## Security
 
-- Every API call needs a 192-bit token, which is in the QR code. **Regenerate access token** in the menu revokes it.
-- The hook endpoint only accepts requests from localhost with a separate secret.
-- Plain HTTP is fine over Tailscale, which encrypts traffic. On shared Wi-Fi, prefer Tailscale, or set `claudeRemote.host` to your Tailscale IP so the bridge isn't exposed on the LAN at all.
-- *Bypass permissions* mode is hidden unless you enable `claudeRemote.allowBypassPermissions`.
+- **Per-device keys.** Pairing exchanges a one-time 6-digit code (valid 5 minutes, single use, limited guesses, rate limited per IP) for a random 256-bit key unique to that phone. Only its SHA-256 hash is stored (`~/.claude-remote/config.json`, mode 600). Revoke devices in VS Code (**Remote** → **Paired devices**) or from the phone's settings; a revoked device is disconnected immediately.
+- **Failed auth is rate limited** (30 failures per 10 minutes per IP, then blocked).
+- **Local only:** the VS Code panel's key and the hook endpoint only work from this computer. The tap and window socket (`~/.claude-remote/bridge.sock`) is owner-only and also needs a secret.
+- **Strict page policy:** CSP, `nosniff`, `no-referrer`. All Claude output is escaped before rendering.
+- **Bypass permissions** mode is refused unless you enable `claudeRemote.allowBypassPermissions`.
+- **Traffic is plain HTTP;** use Tailscale (WireGuard-encrypted) when you're not on a network you trust. To keep the bridge off your LAN entirely, set `claudeRemote.host` to your Tailscale IP.
 
 ## Settings
 
 | Setting | Default | |
 |---|---|---|
-| `claudeRemote.port` | 8765 | Re-install hooks after changing |
-| `claudeRemote.host` | 0.0.0.0 | e.g. your Tailscale IP to restrict exposure |
-| `claudeRemote.claudePath` | auto | Path to `claude` |
-| `claudeRemote.holdMinutes` | 55 | How long a desktop session waits for the phone |
-| `claudeRemote.idleMinutes` | 30 | Idle phone-run sessions stop their process (resume on next message) |
-| `claudeRemote.publicUrl` | | e.g. `https://box.tailnet.ts.net` from `tailscale serve` (also enables browser voice) |
+| `claudeRemote.port` | 8765 | |
+| `claudeRemote.host` | 0.0.0.0 | e.g. your Tailscale IP to keep the bridge off the LAN |
+| `claudeRemote.idleMinutes` | 30 | Bridge-run sessions stop their process when idle (they resume on your next message) |
+| `claudeRemote.claudePath` | auto | `claude` used for bridge-run sessions |
+| `claudeRemote.publicUrl` | | e.g. `https://box.tailnet.ts.net` from `tailscale serve`; also enables browser voice |
 | `claudeRemote.allowBypassPermissions` | false | |
-| `claudeRemote.desktopNotifications` | true | Remote approvals also pop up in VS Code |
+| `claudeRemote.desktopNotifications` | true | Show phone-session approvals in VS Code too |
+| `claudeRemote.holdMinutes` | 55 | Terminal sessions in Away mode: how long they wait for the phone |
 
-## Limitations
+## Development
 
-- Model, effort and mode can't be changed inside a session that's open in the **official** VS Code Claude panel (that UI has no remote API). Use **Take full control**: the session continues in Claude Remote (phone or the VS Code panel). The official panel shows the new messages when you reopen the session there.
-- Desktop-session replies while Claude is idle require Away mode (the session waits for you). Otherwise, sending a message takes the session over.
-- Claude Code only. Other agents in VS Code (Copilot, etc.) don't expose a control surface.
+- `extension/`: the VS Code extension. `bridge/` holds the server, tap, auth and the socket server; `web/` is the phone UI. Plain JavaScript, no dependencies, no build step.
+- `android/`: a native WebView shell (voice, notifications, background connection, photo picker, QR deep links). `./build.sh` builds it with the SDK command-line tools only (no Gradle).
+- `test/sync-e2e.js`: an end-to-end test that drives the real `claude` through the tap like the VS Code extension does, and checks messages, approvals in both directions, mode, effort, context and interrupt from a phone client.
+- Run the bridge without VS Code: `node extension/bridge/standalone.js --pair` prints a pairing code.

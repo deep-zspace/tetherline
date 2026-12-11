@@ -3,38 +3,30 @@ const vscode = require('vscode');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const net = require('net');
 const http = require('http');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
 const { Bridge } = require('./bridge/server');
 const hooks = require('./bridge/hooks');
+const { loadConfig, HOME, socketPath } = require('./bridge/auth');
 
-const CONFIG_DIR = path.join(os.homedir(), '.claude-remote');
-const CONFIG_FILE = path.join(CONFIG_DIR, 'config.json');
+const BIN_DIR = path.join(HOME, 'bin');
+const WRAPPER = path.join(BIN_DIR, 'claude-remote-wrap');
+const TAP = path.join(BIN_DIR, 'tap.js');
+const SOCK = socketPath(HOME);
+const CLAUDE_EXT_SETTING = 'claudeProcessWrapper';
 
-let bridge = null;        // set when this window owns the server
-let status, out, retryTimer, pairingPanel;
-let remoteState = null;   // state seen when another window owns the server
+let ctx, bridge = null, status, out, retryTimer, pairingPanel, panel, windowLink = null, remoteState = null, pollTimer = null;
 
 function cfg() { return vscode.workspace.getConfiguration('claudeRemote'); }
-
-function secrets() {
-  let c = {};
-  try { c = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')); } catch { /* first run */ }
-  let changed = false;
-  if (!c.token) { c.token = crypto.randomBytes(24).toString('base64url'); changed = true; }
-  if (!c.hookToken) { c.hookToken = crypto.randomBytes(24).toString('base64url'); changed = true; }
-  if (changed) writeSecrets(c);
-  return c;
-}
-function writeSecrets(c) {
-  fs.mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(CONFIG_FILE, JSON.stringify(c, null, 2), { mode: 0o600 });
-}
-
+function port() { return bridge && bridge.port ? bridge.port : cfg().get('port', 8765); }
 function log(msg) { out.appendLine(`[${new Date().toLocaleTimeString()}] ${msg}`); }
+function folders() { return (vscode.workspace.workspaceFolders || []).filter(f => f.uri.scheme === 'file').map(f => f.uri.fsPath); }
 
+// =================================================================== activation
 async function activate(context) {
+  ctx = context;
   out = vscode.window.createOutputChannel('Claude Remote');
   status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
   status.command = 'claudeRemote.menu';
@@ -43,65 +35,194 @@ async function activate(context) {
 
   const reg = (id, fn) => context.subscriptions.push(vscode.commands.registerCommand(id, fn));
   reg('claudeRemote.menu', menu);
-  reg('claudeRemote.showPairing', () => showPairing(context));
+  reg('claudeRemote.showPairing', showPairing);
+  reg('claudeRemote.openPanel', openPanel);
+  reg('claudeRemote.manageDevices', manageDevices);
   reg('claudeRemote.toggleAway', toggleAway);
   reg('claudeRemote.installHooks', installHooks);
   reg('claudeRemote.uninstallHooks', uninstallHooks);
-  reg('claudeRemote.regenerateToken', regenerateToken);
-  reg('claudeRemote.openInBrowser', () => vscode.env.openExternal(vscode.Uri.parse(localUrl())));
-  reg('claudeRemote.openPanel', () => openPanel());
-  reg('claudeRemote.start', () => startServer(true));
-  reg('claudeRemote.stop', stopServer);
+  reg('claudeRemote.openInBrowser', () => vscode.env.openExternal(vscode.Uri.parse(`http://127.0.0.1:${port()}/#token=${encodeURIComponent(loadConfig().localToken)}`)));
+  reg('claudeRemote.start', async () => { await ctx.globalState.update('bridgeStopped', false); startServer(true); });
+  reg('claudeRemote.stop', async () => { await ctx.globalState.update('bridgeStopped', true); await stopServer(); vscode.window.showInformationMessage('Claude Remote stopped. Start it again from the Remote menu.'); });
+  reg('claudeRemote.showLog', () => out.show());
 
+  context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => announceFolders()));
   context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(e => {
-    if (e.affectsConfiguration('claudeRemote.port') || e.affectsConfiguration('claudeRemote.host')) {
-      vscode.window.showInformationMessage('Claude Remote: restart the bridge to apply the new port/host.', 'Restart').then(a => {
-        if (a === 'Restart') stopServer().then(() => startServer(true));
-      });
+    if (e.affectsConfiguration('claudeRemote.port') || e.affectsConfiguration('claudeRemote.host') || e.affectsConfiguration('claudeRemote.allowBypassPermissions')) {
+      vscode.window.showInformationMessage('Claude Remote: restart the bridge to apply the change.', 'Restart').then(a => { if (a === 'Restart') stopServer().then(() => startServer(true)); });
     }
+    if (e.affectsConfiguration('claudeCode.' + CLAUDE_EXT_SETTING)) { ensureSync().catch(err => log(`sync: ${err.message}`)); render(); }
   }));
 
-  if (cfg().get('autoStart', true)) await startServer(false);
-  else render();
+  try { installWrapperFiles(); } catch (e) { log(`could not install wrapper: ${e.message}`); }
+  if (cfg().get('autoStart', true) && !ctx.globalState.get('bridgeStopped')) await startServer(false);
+  render();
+  await ensureSync();
+}
 
-  const st = hooks.status(port(), secrets().hookToken);
-  if (st !== 'current') {
-    const msg = st === 'stale'
-      ? 'Claude Remote: your Claude Code hooks point at an old port/token. Update them?'
-      : 'Claude Remote: install Claude Code hooks (in ~/.claude/settings.json) so your sessions can be controlled from your phone?';
-    vscode.window.showInformationMessage(msg, 'Install hooks', 'Not now').then(a => { if (a === 'Install hooks') installHooks(); });
+async function deactivate() {
+  clearTimeout(retryTimer); clearInterval(pollTimer);
+  if (windowLink) windowLink.close();
+  await stopServer();
+}
+
+// =================================================================== live sync (process wrapper)
+function nodeRuntime() {
+  // VS Code's own runtime (Electron in Node mode). Prefer stable paths that survive updates.
+  return process.execPath
+    .replace(/^\/snap\/code\/\d+\//, '/snap/code/current/')
+    .replace(/^\/snap\/code-insiders\/\d+\//, '/snap/code-insiders/current/');
+}
+
+function shQuote(s) { return `'${String(s).replace(/'/g, `'\\''`)}'`; }
+
+function installWrapperFiles() {
+  if (process.platform === 'win32') return;   // Unix-only (sh wrapper + Unix socket)
+  fs.mkdirSync(BIN_DIR, { recursive: true, mode: 0o700 });
+  const chain = ctx.globalState.get('chainWrapper') || '';
+  writeAtomic(TAP, fs.readFileSync(path.join(ctx.extensionPath, 'bridge', 'tap.js')), 0o600);
+  const script = `#!/bin/sh
+# Claude Remote process wrapper, installed by the Claude Remote VS Code extension.
+# The Claude Code extension runs: <this script> <claude binary> <flags...>
+# We run Claude through the Claude Remote tap so your phone can drive the same session.
+# If anything is missing, Claude runs exactly as it would without us.
+TAP=${shQuote(TAP)}
+NODE=${shQuote(nodeRuntime())}
+${chain ? `CLAUDE_REMOTE_CHAIN=${shQuote(chain)}; export CLAUDE_REMOTE_CHAIN` : ''}
+if [ -f "$TAP" ] && [ -x "$NODE" ]; then ELECTRON_RUN_AS_NODE=1 exec "$NODE" "$TAP" "$@"; fi
+if [ -f "$TAP" ] && command -v node >/dev/null 2>&1; then exec node "$TAP" "$@"; fi
+${chain ? 'exec "$CLAUDE_REMOTE_CHAIN" "$@"' : 'exec "$@"'}
+`;
+  writeAtomic(WRAPPER, script, 0o700);
+}
+
+function writeAtomic(file, data, mode) {
+  const tmp = `${file}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, data, { mode });
+  fs.chmodSync(tmp, mode);
+  fs.renameSync(tmp, file);
+}
+
+function syncStatus() {
+  const v = vscode.workspace.getConfiguration('claudeCode').get(CLAUDE_EXT_SETTING);
+  if (!v) return 'off';
+  if (path.resolve(String(v)) === WRAPPER) return fs.existsSync(WRAPPER) ? 'on' : 'broken';
+  return 'other';
+}
+
+/** Live sync is always on: every Claude tab runs through the Claude Remote wrapper. */
+async function ensureSync() {
+  if (!vscode.extensions.getExtension('anthropic.claude-code')) return;
+  if (process.platform === 'win32') {
+    // Live sync needs a Unix shell and socket; never leave Claude Code pointing at a script Windows can't run.
+    if (syncStatus() === 'on' || syncStatus() === 'broken') await vscode.workspace.getConfiguration('claudeCode').update(CLAUDE_EXT_SETTING, undefined, vscode.ConfigurationTarget.Global);
+    return;
+  }
+  if (!cfg().get('liveSync', true)) return;   // settings-file escape hatch; there is no UI toggle
+  const st = syncStatus();
+  if (st === 'on') return;
+  if (st === 'other') {
+    // Keep the user's own wrapper working: Claude Remote runs Claude through it.
+    const prev = String(vscode.workspace.getConfiguration('claudeCode').get(CLAUDE_EXT_SETTING) || '');
+    if (prev && prev !== WRAPPER) { await ctx.globalState.update('chainWrapper', prev); log(`chaining your existing Claude process wrapper: ${prev}`); }
+  }
+  try { installWrapperFiles(); } catch (e) { log(`could not install the wrapper: ${e.message}`); return; }
+  await vscode.workspace.getConfiguration('claudeCode').update(CLAUDE_EXT_SETTING, WRAPPER, vscode.ConfigurationTarget.Global);
+  log(`live sync on: claudeCode.${CLAUDE_EXT_SETTING} = ${WRAPPER}`);
+  render();
+  if (!ctx.globalState.get('syncAnnounced')) {
+    await ctx.globalState.update('syncAnnounced', true);
+    const a = await vscode.window.showInformationMessage('Claude Remote is on: every Claude tab is now live-synced with your phone. Tabs that were already open switch over after their current reply.', 'Pair phone');
+    if (a === 'Pair phone') showPairing();
   }
 }
 
-function port() { return cfg().get('port', 8765); }
-function localUrl() { return `http://127.0.0.1:${port()}/#token=${encodeURIComponent(secrets().token)}`; }
+// =================================================================== window agent
+// Lets the bridge open Claude tabs in this window (resume a session, or start a new one).
+const windowAgent = {
+  get folders() { return folders(); },
+  async openSession(sessionId) {
+    if (!/^[\w-]{1,80}$/.test(sessionId)) throw new Error('bad session id');
+    await vscode.commands.executeCommand('claude-vscode.editor.open', sessionId);
+    return { ok: true };
+  },
+  async newSession() {
+    await vscode.commands.executeCommand('claude-vscode.editor.open');
+    return { ok: true };
+  },
+};
 
+/** Secondary windows register with the bridge that another window hosts. */
+function connectWindowLink() {
+  if (windowLink || bridge) return;
+  let token;
+  try { token = loadConfig().hookToken; } catch { return; }
+  const sock = net.connect(SOCK);
+  windowLink = { close: () => { try { sock.destroy(); } catch { /* ignore */ } windowLink = null; }, sock };
+  let buf = '';
+  sock.setEncoding('utf8');
+  sock.on('connect', () => sock.write(JSON.stringify({ t: 'hello', kind: 'window', token, folders: folders(), label: vscode.workspace.name || 'VS Code' }) + '\n'));
+  sock.on('data', async d => {
+    buf += d;
+    let nl;
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
+      let m; try { m = JSON.parse(line); } catch { continue; }
+      try {
+        if (m.op === 'open') await windowAgent.openSession(m.sessionId);
+        else if (m.op === 'new') await windowAgent.newSession();
+        sock.write(JSON.stringify({ t: 'ack', cid: m.cid }) + '\n');
+      } catch (e) { sock.write(JSON.stringify({ t: 'ack', cid: m.cid, error: e.message }) + '\n'); }
+    }
+  });
+  sock.on('error', () => { /* close follows */ });
+  sock.on('close', () => { windowLink = null; });
+}
+
+function announceFolders() {
+  if (windowLink && windowLink.sock) try { windowLink.sock.write(JSON.stringify({ t: 'folders', folders: folders() }) + '\n'); } catch { /* ignore */ }
+  if (bridge) bridge.broadcastState();
+}
+
+// =================================================================== bridge server
 async function startServer(userAsked) {
   if (bridge) { if (userAsked) vscode.window.showInformationMessage('Claude Remote is already running.'); return; }
   clearTimeout(retryTimer);
-  const s = secrets();
   const b = new Bridge({
     port: port(),
     host: cfg().get('host', '0.0.0.0'),
-    token: s.token,
-    hookToken: s.hookToken,
     claudePath: cfg().get('claudePath', 'claude'),
     holdSeconds: cfg().get('holdMinutes', 55) * 60,
     ownedIdleMinutes: cfg().get('idleMinutes', 30),
     allowBypass: cfg().get('allowBypassPermissions', false),
-    away: s.away,
-    workspaceFolders: () => (vscode.workspace.workspaceFolders || []).map(f => f.uri.fsPath),
+    away: ctx.globalState.get('away', false),
+    workspaceFolders: folders,
+    windowAgent,
     log,
   });
-  b.hookStatus = () => hooks.status(port(), s.hookToken);
+  b.hookStatus = () => hooks.status(port(), b.hookToken);
+  hooks.refreshHeader(b.hookToken);
+  b.syncStatus = syncStatus;
   try {
     await b.start();
   } catch (e) {
     if (e.code === 'EADDRINUSE') {
-      // Another VS Code window (or a standalone bridge) owns the port: act as its client.
-      log(`port ${port()} in use; following the bridge owned by another window`);
+      const ours = await pingBridge();
+      if (!ours) {
+        log(`port ${cfg().get('port', 8765)} is used by another program`);
+        if (userAsked || !ctx.globalState.get('portWarned')) {
+          await ctx.globalState.update('portWarned', true);
+          vscode.window.showErrorMessage(`Claude Remote: port ${cfg().get('port', 8765)} is used by another program. Pick another port in Settings (claudeRemote.port).`);
+        }
+        render();
+        return;
+      }
+      log(`another window hosts the bridge; registering this window with it`);
+      connectWindowLink();
+      clearInterval(pollTimer);
+      pollTimer = setInterval(pollRemote, 5000);
       pollRemote();
-      retryTimer = setTimeout(() => startServer(false), 15000);
+      retryTimer = setTimeout(() => { if (!ctx.globalState.get('bridgeStopped')) startServer(false); }, 15000);
     } else {
       log(`failed to start: ${e.message}`);
       vscode.window.showErrorMessage(`Claude Remote could not start: ${e.message}`);
@@ -111,10 +232,16 @@ async function startServer(userAsked) {
   }
   bridge = b;
   remoteState = null;
+  clearInterval(pollTimer);
+  if (windowLink) windowLink.close();
   log(`bridge listening on ${cfg().get('host', '0.0.0.0')}:${port()} (claude: ${b.claudePath})`);
   b.on('state', render);
-  b.on('away', on => { const c = secrets(); c.away = on; writeSecrets(c); });
+  b.on('away', on => ctx.globalState.update('away', on));
   b.on('pending', p => notifyPending(p));
+  b.on('paired', d => {
+    vscode.window.showInformationMessage(`Claude Remote: "${d.name}" is paired.`);
+    if (pairingPanel) pairingPanel.dispose();
+  });
   render();
 }
 
@@ -130,7 +257,7 @@ async function stopServer() {
 function api(method, p, body) {
   return new Promise((resolve, reject) => {
     const data = body ? JSON.stringify(body) : null;
-    const req = http.request({ host: '127.0.0.1', port: port(), path: p, method, headers: { Authorization: 'Bearer ' + secrets().token, 'Content-Type': 'application/json' }, timeout: 4000 }, res => {
+    const req = http.request({ host: '127.0.0.1', port: port(), path: p, method, headers: { Authorization: 'Bearer ' + loadConfig().localToken, 'Content-Type': 'application/json' }, timeout: 4000 }, res => {
       let s = ''; res.on('data', d => s += d); res.on('end', () => { try { resolve(JSON.parse(s || '{}')); } catch (e) { reject(e); } });
     });
     req.on('error', reject); req.on('timeout', () => req.destroy(new Error('timeout')));
@@ -139,108 +266,121 @@ function api(method, p, body) {
   });
 }
 
+function pingBridge() {
+  return new Promise(resolve => {
+    const req = http.get({ host: '127.0.0.1', port: cfg().get('port', 8765), path: '/api/ping', timeout: 2000 }, res => {
+      let d = ''; res.on('data', c => d += c); res.on('end', () => { try { resolve(JSON.parse(d).app === 'claude-remote'); } catch { resolve(false); } });
+    });
+    req.on('error', () => resolve(false)); req.on('timeout', () => { req.destroy(); resolve(false); });
+  });
+}
+
 async function pollRemote() {
-  try { remoteState = await api('GET', '/api/state'); } catch { remoteState = null; }
+  if (bridge) return;
+  try { const st = await api('GET', '/api/state'); remoteState = st && Array.isArray(st.pending) && Array.isArray(st.sessions) ? st : null; } catch { remoteState = null; }
+  if (!windowLink) connectWindowLink();
   render();
 }
 
 function currentState() { return bridge ? bridge.snapshot() : remoteState; }
 
 function render() {
+  if (!status) return;
   const st = currentState();
+  const sync = syncStatus();
   if (!st) {
     status.text = '$(debug-disconnect) Remote';
-    status.tooltip = 'Claude Remote: bridge not running';
+    status.tooltip = 'Claude Remote: bridge not running. Click for options.';
     status.backgroundColor = undefined;
     return;
   }
   const pending = st.pending.length;
-  status.text = `$(${st.away ? 'broadcast' : 'radio-tower'}) Remote${st.away ? ': away' : ''}${pending ? ` · ${pending} waiting` : ''}${st.phones ? ` · ${st.phones}📱` : ''}`;
-  status.tooltip = `Claude Remote${bridge ? '' : ' (served by another window)'}\nAway mode: ${st.away ? 'on, approvals and replies go to your phone' : 'off'}\nPhones connected: ${st.phones}\nHooks: ${st.hooks}\nClick for options`;
+  status.text = `$(${sync === 'on' ? 'broadcast' : 'radio-tower'}) Remote${st.phones ? ` · ${st.phones}📱` : ''}${pending ? ` · ${pending} waiting` : ''}`;
+  status.tooltip = [
+    `Claude Remote${bridge ? '' : ' (hosted by another window)'}`,
+    `Live sync with Claude tabs: ${sync === 'on' ? 'on' : 'reconnecting'}`,
+    `Phones connected: ${st.phones}`,
+    `Terminal sessions (hooks): ${st.hooks === 'current' ? 'mirrored' : 'not mirrored'}${st.away ? ', away mode on' : ''}`,
+    'Click for options',
+  ].join('\n');
   status.backgroundColor = pending ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
 }
 
 async function menu() {
   const st = currentState();
+  const sync = syncStatus();
+  const hooked = st && st.hooks === 'current';
   const items = [
-    { label: st && st.away ? '$(radio-tower) Turn away mode off' : '$(broadcast) Turn away mode on', detail: 'Away mode sends approvals, questions and "your turn" to the phone', cmd: 'claudeRemote.toggleAway' },
-    { label: '$(device-mobile) Pair a phone (QR code)', cmd: 'claudeRemote.showPairing' },
-    { label: '$(layout-panel-right) Open Claude Remote panel in VS Code', cmd: 'claudeRemote.openPanel' },
-    { label: '$(globe) Open the remote UI in a browser', cmd: 'claudeRemote.openInBrowser' },
-    { label: '$(plug) Install / update Claude Code hooks', cmd: 'claudeRemote.installHooks' },
-    { label: '$(trash) Remove Claude Code hooks', cmd: 'claudeRemote.uninstallHooks' },
-    { label: '$(key) Regenerate access token (unpairs phones)', cmd: 'claudeRemote.regenerateToken' },
+    { label: '$(device-mobile) Pair a phone', detail: 'Shows a one-time code and QR code', cmd: 'claudeRemote.showPairing' },
+    { label: '$(layout-panel-right) Open the Claude Remote panel', detail: 'The phone app, inside VS Code', cmd: 'claudeRemote.openPanel' },
+    { label: '$(key) Paired devices…', detail: 'See and revoke phones', cmd: 'claudeRemote.manageDevices' },
+    { label: '$(terminal) ' + (hooked ? 'Stop mirroring terminal sessions' : 'Mirror terminal sessions too (hooks)'), detail: 'For `claude` running in a terminal', cmd: hooked ? 'claudeRemote.uninstallHooks' : 'claudeRemote.installHooks' },
+    ...(hooked ? [{ label: st.away ? '$(eye) Away mode off (terminal sessions)' : '$(eye-closed) Away mode on (terminal sessions)', cmd: 'claudeRemote.toggleAway' }] : []),
+    { label: '$(globe) Open in a browser', cmd: 'claudeRemote.openInBrowser' },
     bridge ? { label: '$(debug-stop) Stop the bridge', cmd: 'claudeRemote.stop' } : { label: '$(play) Start the bridge', cmd: 'claudeRemote.start' },
-    { label: '$(output) Show log', run: () => out.show() },
+    { label: '$(output) Show log', cmd: 'claudeRemote.showLog' },
   ];
   const pick = await vscode.window.showQuickPick(items, { placeHolder: 'Claude Remote' });
-  if (!pick) return;
-  if (pick.run) pick.run(); else vscode.commands.executeCommand(pick.cmd);
+  if (pick) vscode.commands.executeCommand(pick.cmd);
 }
 
 async function toggleAway() {
   if (bridge) { bridge.setAway(!bridge.away); return; }
-  try {
-    const st = await api('GET', '/api/state');
-    await api('POST', '/api/away', { on: !st.away });
-    pollRemote();
-  } catch (e) { vscode.window.showErrorMessage('Claude Remote: bridge not reachable: ' + e.message); }
+  try { const st = await api('GET', '/api/state'); await api('POST', '/api/away', { on: !st.away }); pollRemote(); }
+  catch (e) { vscode.window.showErrorMessage('Claude Remote: bridge not reachable: ' + e.message); }
 }
 
 function installHooks() {
   try {
-    hooks.install(port(), secrets().hookToken);
-    vscode.window.showInformationMessage('Claude Remote: hooks installed in ~/.claude/settings.json (backup saved next to it). Start or restart a Claude Code session to pick them up.');
+    hooks.install(port(), loadConfig().hookToken);
+    vscode.window.showInformationMessage('Claude Remote: terminal sessions are mirrored now (hooks added to ~/.claude/settings.json, backup saved next to it). Restart running terminal sessions.');
     render();
   } catch (e) { vscode.window.showErrorMessage('Claude Remote: ' + e.message); }
 }
-
 function uninstallHooks() {
   try { hooks.uninstall(); vscode.window.showInformationMessage('Claude Remote: hooks removed.'); render(); }
   catch (e) { vscode.window.showErrorMessage('Claude Remote: ' + e.message); }
 }
 
-async function regenerateToken() {
-  const ok = await vscode.window.showWarningMessage('Regenerate the access token? Paired phones will need to scan the new QR code.', { modal: true }, 'Regenerate');
-  if (ok !== 'Regenerate') return;
-  const c = secrets();
-  c.token = crypto.randomBytes(24).toString('base64url');
-  writeSecrets(c);
-  await stopServer(); await startServer(false);
-  if (pairingPanel) pairingPanel.dispose();
+async function manageDevices() {
+  if (!bridge) { vscode.window.showWarningMessage('Open this from the VS Code window that hosts the Claude Remote bridge.'); return; }
+  const devices = bridge.auth.devices();
+  const fmt = t => t ? new Date(t).toLocaleString() : 'never';
+  const items = devices.map(d => ({ label: `$(device-mobile) ${d.name}`, description: d.lastIp || '', detail: `Paired ${fmt(d.created)} · last seen ${fmt(d.lastSeen)}`, id: d.id, name: d.name }));
+  items.push({ label: '$(add) Pair another phone', id: '__pair' });
+  if (devices.length) items.push({ label: '$(trash) Revoke all devices', id: '__all' });
+  const pick = await vscode.window.showQuickPick(items, { placeHolder: devices.length ? 'Select a device to revoke it' : 'No paired devices yet' });
+  if (!pick) return;
+  if (pick.id === '__pair') return showPairing();
+  if (pick.id === '__all') {
+    if (await vscode.window.showWarningMessage('Revoke every paired device? They will need to pair again.', { modal: true }, 'Revoke all') === 'Revoke all') { bridge.revokeAllDevices(); vscode.window.showInformationMessage('All devices revoked.'); }
+    return;
+  }
+  if (await vscode.window.showWarningMessage(`Revoke "${pick.name}"? It is disconnected immediately.`, { modal: true }, 'Revoke') === 'Revoke') {
+    bridge.auth.revoke(pick.id); bridge.dropDevice(pick.id); vscode.window.showInformationMessage('Device revoked.');
+  }
 }
 
 function notifyPending(p) {
-  if (!cfg().get('desktopNotifications', true)) return;
-  if (p.kind === 'waiting') return;
-  const s = bridge && bridge.sessions.get(p.sessionId);
+  if (!cfg().get('desktopNotifications', true) || p.kind === 'waiting' || !bridge) return;
+  // VS Code tabs show their own prompt; only surface prompts from phone-run and terminal sessions.
+  if (bridge.tapFor(p.sessionId)) return;
+  const s = bridge.sessions.get(p.sessionId);
   const where = s && s.title ? ` (${s.title.slice(0, 40)})` : '';
-  if (p.kind === 'question') {
-    vscode.window.showInformationMessage(`📱 Claude asked a question${where}. Answer it on your phone.`);
-    return;
-  }
-  const summary = summarizeTool(p.tool, p.input);
+  if (p.kind === 'question') { vscode.window.showInformationMessage(`📱 Claude asked a question${where}. Answer it on your phone.`); return; }
+  const i = p.input || {};
+  const summary = String(i.command || i.file_path || i.url || i.pattern || i.description || (p.tool === 'ExitPlanMode' ? 'plan ready for review' : '')).replace(/\s+/g, ' ').slice(0, 120);
   vscode.window.showWarningMessage(`📱 Claude wants to use ${p.tool}${where}: ${summary}`, 'Allow', 'Deny').then(a => {
-    if (!a || !bridge) return;
-    bridge.resolvePending(p.id, { action: a === 'Allow' ? 'allow' : 'deny', from: 'desktop' });
+    if (a && bridge) bridge.resolvePending(p.id, { action: a === 'Allow' ? 'allow' : 'deny', from: 'desktop' });
   });
 }
 
-function summarizeTool(tool, input) {
-  if (!input) return '';
-  const s = input.command || input.file_path || input.url || input.pattern || input.description || (tool === 'ExitPlanMode' ? 'plan ready for review' : JSON.stringify(input));
-  return String(s).replace(/\s+/g, ' ').slice(0, 120);
-}
-
-// ------------------------------------------------------------------ panel
-// The same app the phone uses, inside VS Code: start or take over sessions with full
-// control, and hand them to your phone when you walk away.
-let panel = null;
+// =================================================================== panel
 async function openPanel() {
   if (panel) { panel.reveal(); return; }
   const local = vscode.Uri.parse(`http://127.0.0.1:${port()}/?embed=1`);
   const ext = await vscode.env.asExternalUri(local);
-  const src = `${ext.toString(true).replace(/\/$/, '')}${ext.query ? '' : '?embed=1'}#token=${encodeURIComponent(secrets().token)}`;
+  const src = `${ext.toString(true)}#token=${encodeURIComponent(loadConfig().localToken)}`;
   panel = vscode.window.createWebviewPanel('claudeRemotePanel', 'Claude Remote', vscode.ViewColumn.Beside, { enableScripts: true, retainContextWhenHidden: true });
   panel.onDidDispose(() => { panel = null; });
   const origin = `${ext.scheme}://${ext.authority}`;
@@ -250,18 +390,18 @@ async function openPanel() {
 <body><iframe src="${src}" allow="clipboard-read; clipboard-write; microphone"></iframe></body></html>`;
 }
 
-// ------------------------------------------------------------------ pairing
+// =================================================================== pairing
 function addresses() {
   const list = [];
   for (const [name, addrs] of Object.entries(os.networkInterfaces())) {
     for (const a of addrs || []) {
       if (a.family !== 'IPv4' || a.internal) continue;
-      if (/^(docker|br-|veth|virbr)/.test(name)) continue;
+      if (/^(docker|br-|veth|virbr|lxc|vmnet)/.test(name)) continue;
       const tailscale = a.address.startsWith('100.') || /tailscale/i.test(name);
-      list.push({ label: tailscale ? `Tailscale (${name})` : `Wi-Fi / LAN (${name})`, host: a.address, tailscale });
+      list.push({ label: tailscale ? 'Tailscale (works anywhere)' : `Wi-Fi / LAN (${name})`, host: a.address, tailscale });
     }
   }
-  list.sort((a, b) => (b.tailscale ? 1 : 0) - (a.tailscale ? 1 : 0));
+  list.sort((a, b) => (a.tailscale ? 1 : 0) - (b.tailscale ? 1 : 0));
   return list;
 }
 
@@ -274,57 +414,86 @@ function tailscaleName() {
   });
 }
 
-async function showPairing(context) {
-  const token = secrets().token;
+async function showPairing() {
+  if (!bridge) {
+    vscode.window.showWarningMessage(remoteState ? 'Pair from the VS Code window that hosts the Claude Remote bridge.' : 'The Claude Remote bridge is not running.');
+    return;
+  }
   const links = [];
   const pub = cfg().get('publicUrl', '').trim().replace(/\/$/, '');
-  if (pub) links.push({ label: 'Public URL (from settings)', base: pub });
+  if (pub) links.push({ label: 'Public URL (settings)', base: pub, host: pub.replace(/^https?:\/\//, '') });
+  for (const a of addresses()) links.push({ label: a.label, base: `http://${a.host}:${port()}`, host: `${a.host}:${port()}` });
   const ts = await tailscaleName();
-  if (ts) links.push({ label: `Tailscale name (${ts})`, base: `http://${ts}:${port()}` });
-  for (const a of addresses()) links.push({ label: a.label, base: `http://${a.host}:${port()}` });
-  if (!links.length) links.push({ label: 'This machine', base: `http://127.0.0.1:${port()}` });
-  for (const l of links) {
-    l.web = `${l.base}/#token=${encodeURIComponent(token)}`;
-    l.app = `clauderemote://pair?u=${encodeURIComponent(l.base)}&t=${encodeURIComponent(token)}`;
-  }
+  if (ts) links.push({ label: 'Tailscale name', base: `http://${ts}:${port()}`, host: `${ts}:${port()}` });
+  if (!links.length) links.push({ label: 'This computer', base: `http://127.0.0.1:${port()}`, host: `127.0.0.1:${port()}` });
 
   if (pairingPanel) pairingPanel.dispose();
-  pairingPanel = vscode.window.createWebviewPanel('claudeRemotePairing', 'Pair phone · Claude Remote', vscode.ViewColumn.Active, {
-    enableScripts: true, localResourceRoots: [vscode.Uri.file(path.join(context.extensionPath, 'media'))],
+  const panelRef = vscode.window.createWebviewPanel('claudeRemotePairing', 'Pair phone · Claude Remote', vscode.ViewColumn.Active, {
+    enableScripts: true, localResourceRoots: [vscode.Uri.file(path.join(ctx.extensionPath, 'media'))],
   });
-  pairingPanel.onDidDispose(() => { pairingPanel = null; });
-  const qrSrc = pairingPanel.webview.asWebviewUri(vscode.Uri.file(path.join(context.extensionPath, 'media', 'qrcode.js')));
+  pairingPanel = panelRef;
+  panelRef.onDidDispose(() => { if (pairingPanel === panelRef) pairingPanel = null; if (bridge) bridge.auth.clearPairingCodes(); });
+  const post = () => { if (!bridge) return; const c = bridge.auth.newPairingCode(); panelRef.webview.postMessage({ type: 'code', code: c.code, expires: c.expires }); };
+  panelRef.webview.onDidReceiveMessage(m => { if (m && m.type === 'newCode') post(); });
+  const qrSrc = panelRef.webview.asWebviewUri(vscode.Uri.file(path.join(ctx.extensionPath, 'media', 'qrcode.js')));
   const nonce = crypto.randomBytes(16).toString('hex');
-  pairingPanel.webview.html = `<!doctype html><html><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'nonce-${nonce}' ${pairingPanel.webview.cspSource};">
+  panelRef.webview.html = `<!doctype html><html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'nonce-${nonce}' ${panelRef.webview.cspSource};">
 <style>
-body{font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:20px;max-width:900px}
-select{font-size:14px;padding:4px 6px;background:var(--vscode-dropdown-background);color:var(--vscode-dropdown-foreground);border:1px solid var(--vscode-dropdown-border)}
-.row{display:flex;gap:32px;flex-wrap:wrap;margin-top:18px}
-.card{background:#fff;padding:14px;border-radius:10px;text-align:center;color:#111}
-.card h3{margin:4px 0 10px;font-size:14px}
-.card img{width:260px;height:260px;image-rendering:pixelated}
-code{word-break:break-all;font-size:12px}
-.muted{opacity:.75;font-size:13px;line-height:1.5}
+body{font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:24px;max-width:860px;line-height:1.5}
+h2{margin:0 0 6px}
+.muted{opacity:.75;font-size:13px}
+.code{font:600 44px/1 var(--vscode-editor-font-family);letter-spacing:.18em;margin:10px 0 2px}
+.row{display:flex;gap:28px;flex-wrap:wrap;align-items:flex-start;margin-top:16px}
+.card{background:#fff;color:#111;padding:14px;border-radius:12px;text-align:center}
+.card img{width:240px;height:240px;image-rendering:pixelated}
+.card b{display:block;margin-bottom:8px}
+select,button{font-size:13px;padding:5px 10px;background:var(--vscode-dropdown-background);color:var(--vscode-dropdown-foreground);border:1px solid var(--vscode-dropdown-border);border-radius:4px}
+button{background:var(--vscode-button-background);color:var(--vscode-button-foreground);border:0;cursor:pointer}
+.box{border:1px solid var(--vscode-panel-border);border-radius:10px;padding:14px 16px;min-width:260px}
+code{font-size:15px}
 </style></head><body>
-<h2>Pair your phone</h2>
-<p class="muted">Pick the address your phone can reach. Tailscale works anywhere (home, cellular), if both devices are on your tailnet. Wi-Fi / LAN only works on the same network.</p>
-<label>Address: <select id="sel">${links.map((l, i) => `<option value="${i}">${l.label}: ${l.base}</option>`).join('')}</select></label>
+<h2>Pair a phone</h2>
+<p class="muted">In the Claude Remote app, enter the address and the code. Or scan a QR code with the phone's camera app.</p>
+<label>Address the phone can reach: <select id="sel">${links.map((l, i) => `<option value="${i}">${l.label}: ${l.host}</option>`).join('')}</select></label>
 <div class="row">
-  <div class="card"><h3>Android app</h3><img id="qa"><div class="muted" style="color:#444">Scan with the camera. Opens Claude Remote.</div></div>
-  <div class="card"><h3>Any browser</h3><img id="qw"><div class="muted" style="color:#444">Opens the web app. Add it to your home screen.</div></div>
+  <div class="box">
+    <div class="muted">Address</div><div><code id="addr"></code></div>
+    <div class="muted" style="margin-top:12px">Pairing code</div>
+    <div class="code" id="code">······</div>
+    <div class="muted" id="exp"></div>
+    <p><button id="new">New code</button></p>
+  </div>
+  <div class="card"><b>Android app</b><img id="qa" alt=""></div>
+  <div class="card"><b>Any browser</b><img id="qw" alt=""></div>
 </div>
-<p class="muted">Browser link: <code id="lw"></code></p>
-<p class="muted">The QR codes contain your access token. Anyone with it can control Claude on this machine. Run <b>Claude Remote: Regenerate access token</b> to revoke it.</p>
+<p class="muted">Codes are single use and expire in 5 minutes. Each paired phone gets its own key, which you can revoke any time under <b>Claude Remote: Paired Devices</b>. The Tailscale address works from anywhere; Wi-Fi works on the same network.</p>
 <script nonce="${nonce}" src="${qrSrc}"></script>
 <script nonce="${nonce}">
-const links=${JSON.stringify(links)};
-function img(text){const q=qrcode(0,'M');q.addData(text);q.make();return q.createDataURL(6,2);}
-function show(i){const l=links[i];document.getElementById('qa').src=img(l.app);document.getElementById('qw').src=img(l.web);document.getElementById('lw').textContent=l.web;}
-document.getElementById('sel').addEventListener('change',e=>show(+e.target.value));show(0);
+const vscode = acquireVsCodeApi();
+const links = ${JSON.stringify(links)};
+let code = null, expires = 0, idx = 0;
+function img(t){const q=qrcode(0,'M');q.addData(t);q.make();return q.createDataURL(6,2);}
+function draw(){
+  const l = links[idx];
+  document.getElementById('addr').textContent = l.host;
+  if (!code) return;
+  document.getElementById('code').textContent = code.slice(0,3) + ' ' + code.slice(3);
+  document.getElementById('qa').src = img('clauderemote://pair?u=' + encodeURIComponent(l.base) + '&c=' + code);
+  document.getElementById('qw').src = img(l.base + '/#pair=' + code);
+}
+function tick(){
+  const s = Math.max(0, Math.round((expires - Date.now())/1000));
+  document.getElementById('exp').textContent = code ? (s ? 'Expires in ' + Math.floor(s/60) + ':' + String(s%60).padStart(2,'0') : 'Expired') : '';
+  if (code && !s) { code = null; vscode.postMessage({type:'newCode'}); }
+}
+window.addEventListener('message', e => { if (e.data.type === 'code') { code = e.data.code; expires = e.data.expires; draw(); tick(); } });
+document.getElementById('sel').addEventListener('change', e => { idx = +e.target.value; draw(); });
+document.getElementById('new').addEventListener('click', () => vscode.postMessage({type:'newCode'}));
+setInterval(tick, 1000);
+draw();
+vscode.postMessage({type:'newCode'});
 </script></body></html>`;
 }
-
-async function deactivate() { await stopServer(); }
 
 module.exports = { activate, deactivate };

@@ -1,10 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#262624" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#1f1e1d">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>Claude Remote</title>
@@ -22,12 +21,11 @@
       <img class="logo" src="icon.svg" alt="">
       <h1>Claude Remote</h1>
       <p>Control Claude Code on your computer from here.</p>
-      <ol>
-        <li>In VS Code, open the command palette and run <b>Claude Remote: Pair Phone</b>.</li>
-        <li>Scan the QR code, or paste the link below.</li>
-      </ol>
-      <input id="pair-input" type="url" placeholder="Paste pairing link" autocomplete="off" autocapitalize="off" spellcheck="false">
-      <button id="pair-btn" class="btn primary wide">Connect</button>
+      <p class="hint">In VS Code, click <b>Remote</b> in the status bar, then <b>Pair a phone</b>. Enter what it shows.</p>
+      <input id="pair-addr" class="addr" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Computer address, e.g. 10.0.0.90:8765" aria-label="Computer address" hidden>
+      <input id="pair-code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123 456" aria-label="Pairing code">
+      <button id="pair-btn" class="btn primary wide">Pair</button>
+      <button id="pair-cancel" class="btn soft wide" style="margin-top:8px" hidden>Cancel</button>
       <p id="pair-err" class="err"></p>
     </div>
   </section>
@@ -39,17 +37,17 @@
         <img src="icon.svg" alt="">
         <div class="brand-text"><b>Claude Remote</b><small><span id="conn" class="dot"></span><span id="host">connecting…</span></small></div>
       </div>
-      <button id="away-btn" class="chip" title="Away mode: desktop sessions send approvals and replies to this phone"><span class="sw"><i></i></span>Away</button>
+      <button id="settings-btn" class="iconbtn" aria-label="Settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
     </header>
     <main class="scroll" id="home-main">
-      <div id="hooks-warn" class="note warn" hidden>Hooks aren't installed, so desktop sessions won't show up here. In VS Code, run <b>Claude Remote: Install Claude Code Hooks</b>, then restart your Claude sessions.</div>
+      <div id="sync-warn" class="note warn" hidden>VS Code is reconnecting Claude tabs to Claude Remote. Reload VS Code if this doesn't clear.</div>
       <section id="needs-sec" hidden>
         <h3 class="section">Needs you</h3>
         <div id="needs"></div>
       </section>
       <h3 class="section">Active</h3>
       <div id="live" class="rows"></div>
-      <div id="live-empty" class="empty">No active sessions. Start one below, or open Claude Code on your computer.</div>
+      <div id="live-empty" class="empty">No active sessions. Start one below, or open Claude in VS Code.</div>
       <h3 class="section">Recent</h3>
       <div id="recent" class="rows"></div>
       <div class="bottom-pad"></div>
@@ -69,19 +67,18 @@
       </div>
       <button id="s-menu" class="iconbtn" aria-label="Session menu"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button>
     </header>
-    <div id="mirror-note" class="mirror-note" hidden>
-      <span>Mirroring a desktop session. Approvals and replies work here.</span>
-      <button id="takeover" class="link">Take full control</button>
-    </div>
     <main class="scroll" id="feed"></main>
     <div id="s-pending"></div>
     <footer class="composer-wrap">
       <div id="statusline" class="statusline" hidden><span class="spark">✻</span><span id="status-text">Working…</span><button id="esc" class="link">Stop</button></div>
-      <div id="waiting-bar" class="waitbar" hidden><span>Claude is waiting for your reply</span><button id="release" class="link">Hand back to desktop</button></div>
+      <div id="waiting-bar" class="waitbar" hidden><span>Claude is waiting for your reply</span><button id="release" class="link">Let it finish</button></div>
       <div id="palette" class="palette" hidden></div>
       <div class="composer">
+        <div id="attachments" class="attachments" hidden></div>
         <textarea id="input" rows="1" placeholder="Reply to Claude…" enterkeyhint="send"></textarea>
         <div class="ctrl-row">
+          <button id="attach-btn" class="cbtn round" aria-label="Attach photo"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+          <input id="file" type="file" accept="image/*" multiple hidden>
           <button id="cmd-btn" class="cbtn" title="Commands">/</button>
           <button id="mode-btn" class="cbtn mode"><span id="mode-icon"></span><span id="mode-label">Ask</span></button>
           <button id="model-btn" class="cbtn model"><span id="model-label">Model</span><svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg></button>

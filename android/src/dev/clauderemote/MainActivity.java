@@ -24,6 +24,7 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
@@ -45,9 +46,13 @@ import java.util.ArrayList;
 public class MainActivity extends Activity {
     static final String CHANNEL = "claude-remote";
     static final int REQ_VOICE = 41;
+    static final int REQ_FILE = 42;
+    private ValueCallback<Uri[]> fileCallback;
     static final int NOTIF_ID = 7;
 
     private WebView web;
+    private volatile boolean pageReady = false;
+    private volatile boolean darkBars = true;
     private FrameLayout root;
     private SharedPreferences prefs;
     static volatile boolean foreground = false;
@@ -80,27 +85,35 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
-        s.setUserAgentString(s.getUserAgentString() + " ClaudeRemoteAndroid/0.1");
+        s.setUserAgentString(s.getUserAgentString() + " ClaudeRemoteAndroid/0.3");
         web.addJavascriptInterface(new Bridge(), "ClaudeRemoteNative");
-        web.setWebChromeClient(new WebChromeClient());
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                if (fileCallback != null) fileCallback.onReceiveValue(null);
+                fileCallback = callback;
+                Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+                pick.addCategory(Intent.CATEGORY_OPENABLE);
+                pick.setType("image/*");
+                pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
+                try { startActivityForResult(Intent.createChooser(pick, "Attach photo"), REQ_FILE); }
+                catch (ActivityNotFoundException e) { fileCallback = null; return false; }
+                return true;
+            }
+        });
         web.setWebViewClient(new WebViewClient() {
+            @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) { pageReady = false; }
+            @Override public void onPageFinished(WebView view, String url) { pageReady = true; }
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
                 Uri u = req.getUrl();
-                String base = prefs.getString("base", null);
                 if ("clauderemote".equals(u.getScheme())) { handlePairUri(u); return true; }
-                if (base != null && u.toString().startsWith(base)) return false;
-                if ("file".equals(u.getScheme())) return false;
+                if (u.toString().startsWith("file:///android_asset/")) return false;
                 // Links in Claude's messages open in the real browser.
                 try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (ActivityNotFoundException ignored) { }
                 return true;
             }
 
-            @Override
-            public void onReceivedError(WebView view, int code, String desc, String url) {
-                if (url != null && url.startsWith("file:")) return;
-                view.loadUrl("file:///android_asset/offline.html");
-            }
         });
 
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -110,11 +123,8 @@ public class MainActivity extends Activity {
         if (!handleIntent(getIntent())) loadHome();
     }
 
-    void loadHome() {
-        String base = prefs.getString("base", null);
-        if (base == null) web.loadUrl("file:///android_asset/setup.html");
-        else web.loadUrl(base + "/");
-    }
+    /** The app UI ships inside the APK and talks to every paired computer directly. */
+    void loadHome() { web.loadUrl("file:///android_asset/app/index.html"); }
 
     @Override
     protected void onNewIntent(Intent intent) {
@@ -132,15 +142,35 @@ public class MainActivity extends Activity {
 
     void handlePairUri(Uri u) {
         String base = u.getQueryParameter("u");
-        String token = u.getQueryParameter("t");
-        if (base == null || token == null) { Toast.makeText(this, "That pairing link is incomplete", Toast.LENGTH_LONG).show(); return; }
-        pair(base, token);
+        String code = u.getQueryParameter("c");
+        if (base == null || code == null || !code.matches("\\d{6}")) { Toast.makeText(this, "That pairing link is incomplete. Get a new one in VS Code.", Toast.LENGTH_LONG).show(); return; }
+        pair(base, code);
     }
 
-    void pair(String base, String token) {
-        while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
-        prefs.edit().putString("base", base).apply();
-        web.loadUrl(base + "/#token=" + Uri.encode(token));
+    /** Adds a computer: the app exchanges the one-time code for this phone's own key on that computer. */
+    void pair(String base, String code) {
+        base = normalizeBase(base);
+        if (base == null) { Toast.makeText(this, "That address doesn't look right", Toast.LENGTH_LONG).show(); return; }
+        String url = web.getUrl();
+        if (url != null && url.startsWith("file:///android_asset/app/index.html") && pageReady) {
+            js("window.onNativePair && window.onNativePair(" + JSONObject.quote(base) + "," + JSONObject.quote(code) + ")");
+        } else {
+            web.loadUrl("file:///android_asset/app/index.html#add=" + Uri.encode(base) + "&code=" + code);
+        }
+    }
+
+    static String normalizeBase(String in) {
+        if (in == null) return null;
+        String b = in.trim();
+        if (b.isEmpty()) return null;
+        if (!b.matches("(?i)^https?://.*")) b = "http://" + b;
+        Uri u = Uri.parse(b);
+        if (u.getHost() == null || u.getHost().isEmpty()) return null;
+        int port = u.getPort();
+        String scheme = u.getScheme().toLowerCase();
+        String host = u.getHost().contains(":") ? "[" + u.getHost() + "]" : u.getHost();
+        if (port == -1 && scheme.equals("http")) port = 8765;
+        return scheme + "://" + host + (port == -1 ? "" : ":" + port);
     }
 
     @Override
@@ -159,7 +189,7 @@ public class MainActivity extends Activity {
         // Deliberately not pausing the WebView: it keeps the live connection so
         // approvals can notify you. The foreground service stops Android from
         // freezing the app while you're away.
-        if (prefs.getString("base", null) != null && prefs.getBoolean("background", true)) {
+        if (prefs.getBoolean("hasHosts", false) && prefs.getBoolean("background", true)) {
             Intent svc = new Intent(this, KeepAliveService.class);
             try {
                 if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc); else startService(svc);
@@ -187,8 +217,8 @@ public class MainActivity extends Activity {
     }
 
     void styleSystemBars() {
-        boolean dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        int bg = dark ? Color.parseColor("#262624") : Color.parseColor("#faf9f5");
+        boolean dark = darkBars;
+        int bg = dark ? Color.parseColor("#1f1e1d") : Color.parseColor("#faf9f5");
         getWindow().getDecorView().setBackgroundColor(bg);
         if (web != null) web.setBackgroundColor(bg);
         if (root != null) root.setBackgroundColor(bg);
@@ -220,6 +250,20 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int req, int result, Intent data) {
         super.onActivityResult(req, result, data);
+        if (req == REQ_FILE) {
+            if (fileCallback == null) return;
+            Uri[] uris = null;
+            if (result == RESULT_OK && data != null) {
+                if (data.getClipData() != null) {
+                    int n = data.getClipData().getItemCount();
+                    uris = new Uri[n];
+                    for (int i = 0; i < n; i++) uris[i] = data.getClipData().getItemAt(i).getUri();
+                } else if (data.getData() != null) uris = new Uri[]{data.getData()};
+            }
+            fileCallback.onReceiveValue(uris);
+            fileCallback = null;
+            return;
+        }
         if (req != REQ_VOICE) return;
         js("window.onNativeVoiceState && window.onNativeVoiceState(false)");
         if (result != RESULT_OK || data == null) return;
@@ -272,22 +316,25 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void startVoice() { runOnUiThread(MainActivity.this::startVoice); }
         @JavascriptInterface public void notify(String title, String body) { runOnUiThread(() -> notifyUser(title, body)); }
         @JavascriptInterface public void clearNotification() { ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).cancel(NOTIF_ID); }
-        @JavascriptInterface public void pair(String link) {
+        @JavascriptInterface public void pairWith(String address, String code) {
             runOnUiThread(() -> {
-                try {
-                    Uri u = Uri.parse(link.trim());
-                    if ("clauderemote".equals(u.getScheme())) { handlePairUri(u); return; }
-                    String frag = u.getFragment();
-                    String token = frag != null && frag.startsWith("token=") ? Uri.decode(frag.substring(6)) : null;
-                    if (token == null || u.getScheme() == null) { Toast.makeText(MainActivity.this, "Paste the full link from the pairing screen", Toast.LENGTH_LONG).show(); return; }
-                    String base = u.getScheme() + "://" + u.getEncodedAuthority();
-                    MainActivity.this.pair(base, token);
-                } catch (Exception e) {
-                    Toast.makeText(MainActivity.this, "Invalid link", Toast.LENGTH_LONG).show();
-                }
+                String c = code == null ? "" : code.replaceAll("\\D", "");
+                if (c.length() != 6) { Toast.makeText(MainActivity.this, "Enter the 6-digit code from VS Code", Toast.LENGTH_LONG).show(); return; }
+                MainActivity.this.pair(address, c);
             });
         }
+        @JavascriptInterface public String deviceName() {
+            String m = Build.MODEL == null ? "" : Build.MODEL;
+            String b = Build.MANUFACTURER == null ? "" : Build.MANUFACTURER;
+            String n = m.toLowerCase().startsWith(b.toLowerCase()) ? m : (b.isEmpty() ? m : Character.toUpperCase(b.charAt(0)) + b.substring(1) + " " + m);
+            return n.isEmpty() ? "Android phone" : n;
+        }
+        @JavascriptInterface public boolean isForeground() { return foreground; }
+        @JavascriptInterface public void setDarkBars(boolean dark) { darkBars = dark; runOnUiThread(MainActivity.this::styleSystemBars); }
+        @JavascriptInterface public void setHasHosts(boolean has) { prefs.edit().putBoolean("hasHosts", has).apply(); }
         @JavascriptInterface public void unpair() { runOnUiThread(() -> { prefs.edit().remove("base").apply(); web.clearCache(false); web.loadUrl("file:///android_asset/setup.html"); }); }
+        @JavascriptInterface public String lastAddress() { return prefs.getString("lastAddress", ""); }
+        @JavascriptInterface public void rememberAddress(String a) { prefs.edit().putString("lastAddress", a == null ? "" : a.trim()).apply(); }
         @JavascriptInterface public void retry() { runOnUiThread(MainActivity.this::loadHome); }
         @JavascriptInterface public String server() { return prefs.getString("base", ""); }
         @JavascriptInterface public void setBackground(boolean on) { prefs.edit().putBoolean("background", on).apply(); }
