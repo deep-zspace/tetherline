@@ -613,8 +613,9 @@ function addEntries(entries, live) {
       if (echo) echo.remove();
     }
     if (e.role === 'assistant' && live) {
-      if (e.blocks.some(b => b.t === 'text')) dropDraft('text');
-      if (e.blocks.some(b => b.t === 'thinking')) dropDraft('thinking');
+      S.draftDone = S.draftDone || {};
+      if (e.blocks.some(b => b.t === 'text')) { dropDraft('text'); S.draftDone.text = true; }
+      if (e.blocks.some(b => b.t === 'thinking')) { dropDraft('thinking'); S.draftDone.thinking = true; }
     }
     for (const b of e.blocks) {
       if (b.t === 'tool_result') {
@@ -727,7 +728,9 @@ function renderBlock(e, b) {
 
 // ---------------------------------------------------------------- live drafts
 function onDelta(d) {
-  if (d.k === 'reset') { clearDraft(); return; }
+  if (d.k === 'reset') { clearDraft(); S.draftDone = {}; return; }
+  // The finished message already arrived for this stream: ignore any late pieces of it.
+  if (S.draftDone && S.draftDone[d.k]) return;
   S.draft = S.draft || { text: '', thinking: '' };
   S.draft[d.k] += d.text || '';
   const feed = $('#feed');
@@ -753,7 +756,7 @@ function dropDraft(kind) {
   if (kind === 'thinking') { const t = w.querySelector('.think'); if (t) t.remove(); if (S.draft) S.draft.thinking = ''; }
   if (!w.children.length) w.remove();
 }
-function clearDraft() { S.draft = null; const w = document.querySelector('#feed .draft-wrap'); if (w) w.remove(); }
+function clearDraft() { S.draft = null; document.querySelectorAll('#feed .draft-wrap').forEach(w => w.remove()); }
 
 // ---------------------------------------------------------------- tools
 function toolSummary(name, i) {

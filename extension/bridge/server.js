@@ -333,6 +333,7 @@ class Bridge extends EventEmitter {
   }
 
   pushEntries(key, entries) {
+    this.flushDeltas(key);
     entries = this.media.externalize(entries);
     const s = this.sessions.get(key);
     if (s) {
@@ -529,6 +530,7 @@ class Bridge extends EventEmitter {
           const s = this.sessions.get(key);
           if (s && typeof msg.total_cost_usd === 'number') s.cost = msg.total_cost_usd;
           if (msg.is_error && msg.subtype !== 'error_during_execution' && msg.result) this.toast(`Claude: ${String(msg.result).slice(0, 300)}`, 'error');
+          this.flushDeltas(key);
           this.broadcast('turn-end', { sessionId: key, cost: s && s.cost, duration: msg.duration_ms, ok: !msg.is_error, title: s && s.title });
           if (s && msg.fast_mode_state) s.fastMode = msg.fast_mode_state;
           this.refreshApplied(key);
@@ -575,11 +577,17 @@ class Bridge extends EventEmitter {
     if (!k) return;
     if (!d) { d = { text: '', thinking: '', timer: null }; this._deltas.set(key, d); }
     d[k] += k === 'text' ? ev.delta.text : ev.delta.thinking;
-    if (!d.timer) d.timer = setTimeout(() => {
-      this._deltas.delete(key);
-      if (d.thinking) this.toWatchers('delta', { sessionId: key, k: 'thinking', text: d.thinking });
-      if (d.text) this.toWatchers('delta', { sessionId: key, k: 'text', text: d.text });
-    }, 50);
+    if (!d.timer) d.timer = setTimeout(() => this.flushDeltas(key), 50);
+  }
+  /** Send any batched streaming text now. Called before a finished message goes out, so a late
+   *  batch can never arrive after the final text (which would leave a stray draft on the phone). */
+  flushDeltas(key) {
+    const d = this._deltas && this._deltas.get(key);
+    if (!d) return;
+    clearTimeout(d.timer);
+    this._deltas.delete(key);
+    if (d.thinking) this.toWatchers('delta', { sessionId: key, k: 'thinking', text: d.thinking });
+    if (d.text) this.toWatchers('delta', { sessionId: key, k: 'text', text: d.text });
   }
 
   syncEnabled() { return this.syncStatus ? this.syncStatus() === 'on' : true; }
