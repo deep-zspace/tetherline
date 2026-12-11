@@ -135,6 +135,16 @@ async function stateOf(key) { const st = (await api('GET', '/api/state')).body; 
     const cu = await api('POST', `/api/sessions/${key}/control`, { action: 'context' });
     ok(cu.status === 200 && cu.body.maxTokens > 0, 'phone reads context usage (' + (cu.body.percentage || 0) + '%)');
 
+    // 5b) Applied settings (what VS Code's footer shows) come from the CLI itself.
+    await sleep(1500);
+    const st5 = (await api('GET', '/api/state')).body.sessions.find(x => x.id === key) || {};
+    ok(st5.applied && st5.applied.effort === 'low', 'phone reads the applied effort from the CLI (' + JSON.stringify(st5.applied) + ')');
+    ok(st5.applied && typeof st5.applied.ultracodeAvailable === 'boolean', 'phone knows whether ultracode is available (' + (st5.applied && st5.applied.ultracodeAvailable) + ')');
+    const ag = await api('GET', `/api/sessions/${key}/agents`);
+    ok(ag.status === 200 && Array.isArray(ag.body.agents), 'agent map endpoint answers (' + (ag.body.agents || []).length + ' agents)');
+    const th = await api('POST', `/api/sessions/${key}/control`, { action: 'thinking', value: true });
+    ok(th.status === 200, 'phone toggles thinking (' + JSON.stringify(th.body) + ')');
+
     // 6) VS Code answers a prompt itself: the phone card disappears.
     await api('POST', `/api/sessions/${key}/control`, { action: 'mode', value: 'default' });
     autoAnswer = true;

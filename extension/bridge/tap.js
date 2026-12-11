@@ -288,13 +288,17 @@ function runTap(onSpawned) {
 
 function slimInit(i) {
   return {
-    models: i.models || [], commands: (i.commands || []).map(c => ({ name: c.name, description: c.description, argumentHint: c.argumentHint || '' })),
+    models: i.models || [], output_styles: i.available_output_styles || [], commands: (i.commands || []).map(c => ({ name: c.name, description: c.description, argumentHint: c.argumentHint || '' })),
     agents: (i.agents || []).map(a => (a && a.name) || a), output_style: i.output_style, account: i.account || null,
     claude_code_version: i.claude_code_version || null, current_permission_mode: i.current_permission_mode || null,
   };
 }
 function slimSystem(m) {
-  if (m.subtype === 'init') return { type: 'system', subtype: 'init', session_id: m.session_id, model: m.model, permissionMode: m.permissionMode, cwd: m.cwd };
+  if (m.subtype === 'init') {
+    return { type: 'system', subtype: 'init', session_id: m.session_id, model: m.model, permissionMode: m.permissionMode, cwd: m.cwd,
+      effort: m.effort, fast_mode_state: m.fast_mode_state, ultrathink_available: m.ultrathink_available, output_style: m.output_style,
+      footer_indicator: m.footer_indicator, view_mode: m.view_mode };
+  }
   return m;
 }
 

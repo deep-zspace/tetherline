@@ -2,7 +2,7 @@
   "name": "claude-remote",
   "displayName": "Claude Remote",
   "description": "Control Claude Code from your phone, on any provider (Bedrock, Vertex, API). Live-synced with the Claude Code VS Code panel: messages, approvals, plans, model, effort, mode, slash commands and voice.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "publisher": "local",
   "license": "MIT",
   "engines": {

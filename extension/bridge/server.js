@@ -21,6 +21,9 @@ const T = require('./transcript');
 const { OwnedSession } = require('./owned');
 const { LiveServer } = require('./live');
 const { Auth, HOME, socketPath } = require('./auth');
+const { MediaStore } = require('./media');
+const { AgentTracker } = require('./agents');
+const WS = require('./ws');
 
 const WEB_DIR = path.join(__dirname, '..', 'web');
 const MIME = {
@@ -80,7 +83,8 @@ class Bridge extends EventEmitter {
     this.sessions = new Map();   // key -> session record
     this.owned = new Map();      // key -> OwnedSession
     this.pending = new Map();    // id -> pending item
-    this.clients = new Set();    // SSE responses
+    this.clients = new Set();    // live phone connections (WebSocket or SSE), see addClient()
+    this.media = new MediaStore();
     this.tailers = new Map();    // sessionId -> { tailer, touched }
     this.windowAgents = new Map();
     if (opts.windowAgent) this.windowAgents.set('local', opts.windowAgent);
@@ -108,6 +112,7 @@ class Bridge extends EventEmitter {
       srv.headersTimeout = 20000;
       srv.keepAliveTimeout = 5000;
       srv.maxConnections = 512;
+      srv.on('upgrade', (req, socket) => this.onUpgrade(req, socket));
       srv.on('error', reject);
       srv.listen(this.opts.port, host, () => { srv.removeListener('error', reject); resolve(srv); });
     });
@@ -156,6 +161,54 @@ class Bridge extends EventEmitter {
   }
   ownedFor(key) { const o = this.owned.get(key); return o && o.state !== 'exited' ? o : null; }
   driverFor(key) { return this.tapFor(key) || this.ownedFor(key); }
+  /** What the next message will use (model, effort, ultracode…), straight from the CLI like the VS Code panel reads it. */
+  async refreshApplied(key) {
+    const d = this.driverFor(key);
+    const s = this.sessions.get(key);
+    if (!d || !s) return;
+    try {
+      const r = await d.control('get_settings', {}, 8000);
+      const a = (r && r.applied) || {};
+      s.applied = { effort: a.effort || null, ultracode: !!a.ultracode, ultracodeRequested: !!a.ultracodeRequested, ultracodeAvailable: a.ultracodeAvailable === true, ultrathinkAvailable: !!a.ultrathinkAvailable, model: a.model || null };
+      s.effort = s.applied.effort || s.effort;
+      s.outputStyle = (r.effective && r.effective.outputStyle) || s.outputStyle || null;
+    } catch { /* older CLI: keep what we know */ }
+    try {
+      const c = await d.control('get_context_usage', { detail: 'summary' }, 8000);
+      if (c && c.maxTokens) s.context = { used: c.totalTokens, max: c.maxTokens, pct: Math.round(c.percentage || 0), autoCompact: c.autoCompactThreshold || null };
+    } catch { /* ignore */ }
+    this.toWatchers('controls', { sessionId: key });
+    this.broadcastState();
+  }
+  /** Prompt-cache clock and last usage, from assistant messages (same source as the VS Code footer). */
+  noteUsage(key, msg) {
+    const s = this.sessions.get(key);
+    const u = msg && msg.message && msg.message.usage;
+    if (!s || !u) return;
+    const cc = u.cache_creation || {};
+    const ttl = (cc.ephemeral_1h_input_tokens || 0) > 0 ? 3600000 : (cc.ephemeral_5m_input_tokens || 0) > 0 ? 300000 : (s.cache && s.cache.ttl) || null;
+    if ((u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) > 0 && ttl) s.cache = { ttl, at: Date.now() };
+    s.lastUsage = { input: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0), output: u.output_tokens || 0 };
+  }
+
+  agentsOf(key) {
+    const s = this.sessions.get(key);
+    if (!s) return null;
+    if (!s.agents) s.agents = new AgentTracker();
+    return s.agents;
+  }
+  /** Feed a stream message to the session's agent map; tell watchers when it changes. */
+  trackAgents(key, msg) {
+    const a = this.agentsOf(key);
+    if (!a || !a.onMessage(msg)) return;
+    clearTimeout(a._push);
+    a._push = setTimeout(() => {
+      const s = this.sessions.get(key);
+      this.toWatchers('agents', { sessionId: key, agents: a.list(s && s.transcriptPath) });
+      this.broadcastState();
+    }, 150);
+  }
+
   sessionHasPending(key) { return [...this.pending.values()].some(p => p.sessionId === key && p.kind !== 'waiting'); }
 
   publicSession(s) {
@@ -170,11 +223,17 @@ class Bridge extends EventEmitter {
       model: tap ? tap.state.model : o ? o.model : s.model, effort: s.effort,
       permissionMode: tap ? tap.state.permissionMode : o ? o.permissionMode : s.permissionMode,
       cost: o ? o.cost : s.cost, queued: s.queue.length,
+      agentsRunning: s.agents ? [...s.agents.tasks.values()].filter(t => t.status === 'running').length : 0,
+      applied: s.applied || null, context: s.context || null, cache: s.cache || null, fastMode: s.fastMode || null, outputStyle: s.outputStyle || null,
     };
   }
 
   publicPending(p) {
-    return { id: p.id, sessionId: p.sessionId, kind: p.kind, tool: p.tool, input: p.input, suggestions: p.suggestions, reason: p.reason, createdAt: p.createdAt, message: p.message };
+    return {
+      id: p.id, sessionId: p.sessionId, kind: p.kind, tool: p.tool, input: p.input, suggestions: p.suggestions, reason: p.reason, createdAt: p.createdAt, message: p.message,
+      // Structured choices so the phone can offer each one separately (like VS Code's numbered options).
+      options: (p.rawSuggestions || []).map((s, i) => ({ index: i, type: s && s.type, mode: s && s.mode, label: (p.suggestions || [])[i] })).filter(o => !(o.type === 'setMode' && o.mode === 'bypassPermissions' && !this.opts.allowBypass)),
+    };
   }
 
   snapshot() {
@@ -200,7 +259,7 @@ class Bridge extends EventEmitter {
   }
 
   // ================================================================ broadcast
-  send(res, event, data) { try { res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); } catch { /* gone */ } }
+  send(c, event, data) { try { c.push(event, data); } catch { /* gone */ } }
   broadcast(event, data) { for (const c of this.clients) this.send(c, event, data); }
   /** Session-scoped events (transcript entries, streaming text) go only to clients watching that session. */
   toWatchers(event, data) {
@@ -211,9 +270,70 @@ class Bridge extends EventEmitter {
     this._stateTimer = setTimeout(() => { const s = this.snapshot(); this.broadcast('state', s); this.emit('state', s); }, 40);
   }
   toast(text, level = 'info') { this.broadcast('toast', { text, level }); }
-  ping() { for (const c of this.clients) try { c.write(': ping\n\n'); } catch { /* ignore */ } }
+  ping() { for (const c of this.clients) try { c.ping(); } catch { /* ignore */ } }
+
+  /** Registers a live connection. c: { push(event, data), ping(), end(), deviceId } */
+  addClient(c, who, watch) {
+    c.deviceId = who.kind === 'device' ? who.device.id : 'local';
+    c.clientId = rid();
+    c.watch = watch || null;
+    this.clients.add(c);
+    this.send(c, 'hello', { clientId: c.clientId, host: os.hostname(), version: 3, transport: c.transport });
+    this.send(c, 'state', this.snapshot());
+    this.broadcastState();
+  }
+  removeClient(c) { if (this.clients.delete(c)) this.broadcastState(); }
+
+  onUpgrade(req, socket) {
+    const url = new URL(req.url, 'http://x');
+    if (url.pathname !== '/api/ws') return WS.reject(socket, 400);
+    const ip = clean(req.socket.remoteAddress);
+    // The key rides in the subprotocol header ("claude-remote, cr.<key>"), never in the URL.
+    const protos = String(req.headers['sec-websocket-protocol'] || '').split(',').map(x => x.trim());
+    const tokProto = protos.find(x => x.startsWith('cr.'));
+    const who = tokProto ? this.auth.check(tokProto.slice(3), ip, isLoopback(req.socket.remoteAddress)) : null;
+    if (!who) {
+      if (this.auth.isBlocked(ip)) return WS.reject(socket, 429);
+      this.auth.failed(ip);
+      return WS.reject(socket, 401);
+    }
+    const ws = WS.accept(req, socket, 'claude-remote');
+    if (!ws) return;
+    const c = {
+      transport: 'ws',
+      push: (event, data) => ws.send(JSON.stringify({ e: event, d: data })),
+      ping: () => ws.ping(),
+      end: () => ws.close(1000),
+    };
+    ws.onclose = () => this.removeClient(c);
+    ws.onmessage = text => this.onWsMessage(c, who, text);
+    this.addClient(c, who, url.searchParams.get('watch'));
+  }
+
+  async onWsMessage(c, who, text) {
+    let m; try { m = JSON.parse(text); } catch { return; }
+    if (!m || typeof m !== 'object') return;
+    if (m.op === 'watch') {
+      if (m.sessionId === null || (typeof m.sessionId === 'string' && /^[\w*-]{1,80}$/.test(m.sessionId))) c.watch = m.sessionId;
+      return;
+    }
+    if (m.op !== 'req' || typeof m.path !== 'string' || !m.path.startsWith('/api/') || m.path.startsWith('/api/stream') || m.path.startsWith('/api/media/')) return;
+    // Revoked while connected: stop serving.
+    if (who.kind === 'device' && !this.auth.devices().some(d => d.id === who.device.id)) { c.end(); return; }
+    const reply = (status, body) => c.push('res', { id: m.id, status, body });
+    const req = { method: String(m.method || 'GET').toUpperCase(), who, _body: m.body && typeof m.body === 'object' ? m.body : {}, on() {}, socket: {} };
+    const res = {
+      headersSent: false, destroyed: false, status: 200,
+      writeHead(code) { this.status = code; this.headersSent = true; },
+      end(body) { let b = null; try { b = body ? JSON.parse(body) : null; } catch { b = null; } reply(this.status, b); },
+      write() {}, on() {},
+    };
+    try { await this.api(req, res, new URL(m.path, 'http://x')); }
+    catch (e) { reply(e.status || 400, { error: e.message }); }
+  }
 
   pushEntries(key, entries) {
+    entries = this.media.externalize(entries);
     const s = this.sessions.get(key);
     if (s) {
       s.lastEvent = Date.now();
@@ -246,7 +366,7 @@ class Bridge extends EventEmitter {
     const tailer = new T.Tailer(s.transcriptPath, entries => {
       if (this.driverFor(s.id)) return;
       const cur = this.tailers.get(s.id); if (cur) cur.touched = Date.now();
-      this.toWatchers('entries', { sessionId: s.id, entries });
+      this.toWatchers('entries', { sessionId: s.id, entries: this.media.externalize(entries) });
     });
     this.tailers.set(s.id, { tailer, touched: Date.now() });
   }
@@ -321,9 +441,12 @@ class Bridge extends EventEmitter {
     if (a === 'allow' || a === 'always' || a === 'answer') {
       const input = a === 'answer' ? { ...p.rawInput, answers: sanitizeAnswers(body.answers) } : p.rawInput;
       decision = { behavior: 'allow', updatedInput: input };
-      if (a === 'always' && Array.isArray(p.rawSuggestions) && p.rawSuggestions.length) {
-        decision.updatedPermissions = p.rawSuggestions.filter(s => !(s && s.type === 'setMode' && s.mode === 'bypassPermissions' && !this.opts.allowBypass));
-      }
+      const raw = Array.isArray(p.rawSuggestions) ? p.rawSuggestions : [];
+      let chosen = [];
+      if (Array.isArray(body.apply)) chosen = body.apply.filter(i => Number.isInteger(i) && raw[i]).map(i => raw[i]);
+      else if (a === 'always') chosen = raw;
+      chosen = chosen.filter(s => !(s && s.type === 'setMode' && s.mode === 'bypassPermissions' && !this.opts.allowBypass));
+      if (chosen.length) decision.updatedPermissions = chosen;
     } else {
       const who = body.from === 'desktop' ? 'in VS Code' : 'from their phone';
       const msg = typeof body.message === 'string' ? body.message.slice(0, 4000) : '';
@@ -353,7 +476,7 @@ class Bridge extends EventEmitter {
       s.lastEvent = Date.now();
       this.broadcastState();
     });
-    tap.on('init', () => this.broadcast('controls', { sessionId: tap.key }));
+    tap.on('init', () => { this.broadcast('controls', { sessionId: tap.key }); this.refreshApplied(tap.key); });
     tap.on('event', m => this.onTapEvent(tap, m));
     tap.on('close', () => {
       const k = tap.key;
@@ -407,10 +530,20 @@ class Bridge extends EventEmitter {
           if (s && typeof msg.total_cost_usd === 'number') s.cost = msg.total_cost_usd;
           if (msg.is_error && msg.subtype !== 'error_during_execution' && msg.result) this.toast(`Claude: ${String(msg.result).slice(0, 300)}`, 'error');
           this.broadcast('turn-end', { sessionId: key, cost: s && s.cost, duration: msg.duration_ms, ok: !msg.is_error, title: s && s.title });
+          if (s && msg.fast_mode_state) s.fastMode = msg.fast_mode_state;
+          this.refreshApplied(key);
           this.broadcastState();
           return;
         }
-        if (msg.type === 'system') { if (msg.subtype === 'compact_boundary') this.toast('Conversation compacted'); return; }
+        if (msg.type === 'system') {
+          const s = this.sessions.get(key);
+          if (msg.subtype === 'compact_boundary') { this.toast('Conversation compacted'); if (s) s.cache = null; }
+          if (msg.subtype === 'init' && s) { if (msg.effort) s.effort = msg.effort; if (msg.fast_mode_state) s.fastMode = msg.fast_mode_state; if (msg.output_style) s.outputStyle = msg.output_style; }
+          this.trackAgents(key, msg);
+          return;
+        }
+        if ((msg.type === 'user' || msg.type === 'assistant') && msg.parent_tool_use_id) { this.trackAgents(key, msg); return; }
+        if (msg.type === 'assistant' && !msg.parent_tool_use_id) this.noteUsage(key, msg);
         if ((msg.type === 'user' || msg.type === 'assistant') && !msg.parent_tool_use_id) {
           const e = T.normalize({ ...msg, uuid: msg.uuid || 'v-' + rid(), timestamp: msg.timestamp || new Date().toISOString() });
           if (e) {
@@ -519,7 +652,10 @@ class Bridge extends EventEmitter {
     });
     o.on('change', () => this.broadcastState());
     o.on('notice', t => this.toast(t));
+    o.on('system', m => { if (o.sessionId) this.trackAgents(o.sessionId, m); });
     o.on('entry', m => {
+      if (m.parent_tool_use_id && o.sessionId) { this.trackAgents(o.sessionId, m); return; }
+      if (m.type === 'assistant' && o.sessionId) this.noteUsage(o.sessionId, m);
       if (m.parent_tool_use_id || !o.sessionId) return;
       const isToolResult = m.type === 'user' && Array.isArray(m.message && m.message.content) && m.message.content.some(c => c.type === 'tool_result');
       if (m.type === 'user' && !isToolResult) return;   // we echo the user's own messages ourselves
@@ -539,6 +675,7 @@ class Bridge extends EventEmitter {
     o.on('cancel', requestId => { for (const p of [...this.pending.values()]) if (p.ownedReq === requestId) this.dropPending(p, 'withdrawn'); });
     o.on('result', m => {
       const s = o.sessionId && this.sessions.get(o.sessionId);
+      if (o.sessionId) this.refreshApplied(o.sessionId);
       if (m.is_error && m.subtype !== 'error_during_execution' && m.result) this.toast(`Claude: ${String(m.result).slice(0, 300)}`, 'error');
       if (o.sessionId) this.broadcast('turn-end', { sessionId: o.sessionId, cost: o.cost, duration: m.duration_ms, ok: !m.is_error, title: s && s.title });
       this.broadcastState();
@@ -611,13 +748,35 @@ class Bridge extends EventEmitter {
         const model = !value || value === 'default' ? null : String(value).slice(0, 100);
         if (isTap) { await d.control('apply_flag_settings', { settings: { model } }); if (model) d.state.model = model; }
         else await d.setModel(model);
-        s.model = model; this.broadcastState(); return { model };
+        s.model = model; this.refreshApplied(key); return { model };
       }
       case 'effort': {
         const level = value ? String(value) : null;
         if (level && !EFFORTS.includes(level)) throw new Error('Unknown effort level');
-        await d.control('apply_flag_settings', { settings: { effortLevel: level } });
-        s.effort = level; if (!isTap) d.effort = level; this.broadcastState(); return { effort: level };
+        // Changing effort without the ultracode key turns ultracode off, so carry it along (like the panel).
+        const keepUltra = s.applied && s.applied.ultracodeRequested;
+        await d.control('apply_flag_settings', { settings: { effortLevel: level, ...(keepUltra ? { ultracode: true } : {}) } });
+        s.effort = level; if (!isTap) d.effort = level;
+        this.refreshApplied(key); return { effort: level };
+      }
+      case 'ultracode': {
+        await d.control('apply_flag_settings', { settings: { ultracode: value ? true : null } });
+        s.applied = { ...(s.applied || {}), ultracodeRequested: !!value, ultracode: !!value };
+        this.refreshApplied(key); return { ultracode: !!value };
+      }
+      case 'thinking': {
+        await d.control('set_max_thinking_tokens', value ? { max_thinking_tokens: 31999, thinking_display: 'summarized' } : { max_thinking_tokens: 0 }, 10000);
+        s.thinkingOff = !value; this.broadcastState(); return { thinking: !!value };
+      }
+      case 'fast': {
+        if (isTap) await d.send('/fast'); else d.send('/fast');
+        return { ok: true };
+      }
+      case 'outputStyle': {
+        const style = String(value || '').slice(0, 100);
+        if (!style) throw new Error('Pick a style');
+        await d.control('update_settings', { source: 'localSettings', settings: { outputStyle: style } }, 10000);
+        s.outputStyle = style; this.broadcastState(); return { outputStyle: style };
       }
       case 'mode': {
         if (!MODES.includes(value)) throw new Error('Unknown mode');
@@ -651,7 +810,7 @@ class Bridge extends EventEmitter {
     const tap = this.tapFor(key);
     const o = !tap && this.ownedFor(key);
     const s = this.sessions.get(key) || {};
-    const info = tap ? tap.init : o && o.info ? { models: o.info.models, commands: o.commands, agents: o.info.agents, claude_code_version: o.info.claude_code_version } : null;
+    const info = tap ? tap.init : o && o.info ? { models: o.info.models, commands: o.commands, agents: o.info.agents, claude_code_version: o.info.claude_code_version, output_styles: o.info.available_output_styles } : null;
     const base = {
       controllable: !!(tap || o),
       where: tap ? 'vscode' : o ? 'phone' : (s.kind === 'terminal' && s.live ? 'terminal' : null),
@@ -663,7 +822,8 @@ class Bridge extends EventEmitter {
     if (!info) return base;
     return {
       ...base,
-      models: (info.models || []).map(m => ({ value: m.value, resolved: m.resolvedModel || null, name: m.displayName, description: m.description, efforts: m.supportedEffortLevels || [] })),
+      models: (info.models || []).map(m => ({ value: m.value, resolved: m.resolvedModel || null, name: m.displayName, description: m.description, efforts: m.supportedEffortLevels || [], effort: m.supportsEffort !== false, fast: !!m.supportsFastMode, auto: !!m.supportsAutoMode })),
+      styles: info.output_styles || [], outputStyle: s.outputStyle || null, applied: s.applied || null, fastMode: s.fastMode || null, thinkingOff: !!s.thinkingOff,
       commands: (info.commands || []).map(c => ({ name: c.name, description: c.description, hint: c.argumentHint || '' })),
       agents: info.agents || [],
       version: info.claude_code_version || null,
@@ -773,6 +933,10 @@ class Bridge extends EventEmitter {
   }
 
   readBody(req, limit = 1024 * 1024) {
+    if (req._body !== undefined) {
+      if (JSON.stringify(req._body).length > limit) return Promise.reject(Object.assign(new Error('Request too large'), { status: 413 }));
+      return Promise.resolve(req._body);
+    }
     return new Promise((resolve, reject) => {
       let size = 0; const chunks = [];
       req.on('data', c => { size += c.length; if (size > limit) { reject(Object.assign(new Error('Request too large'), { status: 413 })); req.destroy(); } else chunks.push(c); });
@@ -842,16 +1006,25 @@ class Bridge extends EventEmitter {
     const p = url.pathname, m = req.method;
     let mm;
     if (p === '/api/stream' && m === 'GET') {
+      if (!res.setHeader) return this.json(res, 400, { error: 'use /api/ws' });
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no', ...SECURITY_HEADERS, ...CORS });
       res.write('retry: 2000\n\n');
-      res.deviceId = req.who.kind === 'device' ? req.who.device.id : 'local';
-      res.clientId = rid();
-      res.watch = url.searchParams.get('watch') || null;
-      this.clients.add(res);
-      this.send(res, 'hello', { clientId: res.clientId, host: os.hostname(), version: 2 });
-      this.send(res, 'state', this.snapshot());
-      res.on('close', () => { this.clients.delete(res); this.broadcastState(); });
-      this.broadcastState();
+      const c = {
+        transport: 'sse',
+        push: (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`),
+        ping: () => res.write(': ping\n\n'),
+        end: () => res.end(),
+      };
+      res.on('close', () => this.removeClient(c));
+      this.addClient(c, req.who, url.searchParams.get('watch'));
+      return;
+    }
+    if ((mm = p.match(/^\/api\/media\/([a-f0-9]{32})$/)) && m === 'GET') {
+      const item = this.media.get(mm[1]);
+      if (!item) return this.json(res, 404, { error: 'Image expired. Reopen the session.' });
+      if (!res.setHeader) return this.json(res, 400, { error: 'use http' });
+      res.writeHead(200, { 'Content-Type': item.type, 'Content-Length': item.buf.length, 'Cache-Control': 'private, max-age=86400, immutable', ...SECURITY_HEADERS, ...CORS });
+      res.end(item.buf);
       return;
     }
     if (p === '/api/state' && m === 'GET') return this.json(res, 200, this.snapshot());
@@ -894,8 +1067,18 @@ class Bridge extends EventEmitter {
       this.ensureTail(s);
       const limit = Math.min(parseInt(url.searchParams.get('limit') || '300', 10) || 300, 2000);
       let { entries } = s.transcriptPath ? T.readTranscript(s.transcriptPath, limit) : { entries: [] };
-      entries = this.mergeBuffered(key, entries);
+      entries = this.mergeBuffered(key, this.media.externalize(entries));
       return this.json(res, 200, { session: this.publicSession(s), entries, controls: this.controls(key), pending: [...this.pending.values()].filter(x => x.sessionId === key).map(x => this.publicPending(x)) });
+    }
+    if ((mm = p.match(/^\/api\/sessions\/([A-Za-z0-9][\w-]{0,79})\/agents$/)) && m === 'GET') {
+      const s = this.session(mm[1]);
+      const a = this.agentsOf(mm[1]);
+      return this.json(res, 200, { agents: a ? a.list(s.transcriptPath) : [] });
+    }
+    if ((mm = p.match(/^\/api\/sessions\/([A-Za-z0-9][\w-]{0,79})\/agents\/([\w:.-]{1,120})\/transcript$/)) && m === 'GET') {
+      const s = this.session(mm[1]);
+      const a = this.agentsOf(mm[1]);
+      return this.json(res, 200, { entries: a ? this.media.externalize(a.transcript(s.transcriptPath, mm[2])) : [] });
     }
     if ((mm = p.match(/^\/api\/sessions\/([A-Za-z0-9][\w-]{0,79})\/controls$/)) && m === 'GET') return this.json(res, 200, this.controls(mm[1]));
     if ((mm = p.match(/^\/api\/sessions\/([A-Za-z0-9][\w-]{0,79})\/message$/)) && m === 'POST') {

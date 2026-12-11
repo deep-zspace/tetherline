@@ -28,12 +28,17 @@ function clipInput(input) {
   return out;
 }
 
+function imageOf(c) {
+  const src = c && c.source;
+  if (!src || src.type !== 'base64' || typeof src.data !== 'string') return null;
+  return { media_type: src.media_type || 'image/png', data: src.data };
+}
+
 function resultText(content) {
   if (typeof content === 'string') return content;
   if (Array.isArray(content)) {
-    return content.map(c => {
+    return content.filter(c => c.type !== 'image').map(c => {
       if (c.type === 'text') return c.text;
-      if (c.type === 'image') return '[image]';
       if (c.type === 'tool_reference') return `[loaded tool ${c.tool_name}]`;
       return `[${c.type}]`;
     }).join('\n');
@@ -42,9 +47,42 @@ function resultText(content) {
 }
 
 /** Normalize one raw JSONL object into a phone entry, or null to skip it. */
-function normalize(o) {
+const tag = (text, name) => { const m = String(text).match(new RegExp(`<${name}>([\\s\\S]*?)</${name}>`)); return m ? m[1].trim() : null; };
+const textOf = msg => typeof msg.content === 'string' ? msg.content : Array.isArray(msg.content) ? msg.content.filter(c => c.type === 'text').map(c => c.text).join('\n') : '';
+
+/** User-role messages that weren't typed by a person become event rows, like in the VS Code panel. */
+function classify(o) {
+  const msg = o.message || {};
+  const kind = o.origin && o.origin.kind;
+  const text = textOf(msg);
+  const base = { uuid: o.uuid, ts: o.timestamp, role: 'event', mid: null };
+  if (kind === 'peer' || /^Another Claude session sent a message:/.test(text)) {
+    const body = (o.origin && o.origin.body) || text.replace(/^Another Claude session sent a message:\s*/, '');
+    const report = String(body).replace(/<\/?agent-message[^>]*>/g, '').replace(/^\s*\[Subagent hand-back\][^\n]*\n?/, '').trim();
+    const name = o.origin && (o.origin.name || o.origin.fromName);
+    return { ...base, blocks: [{ t: 'event', kind: 'peer', name: name || null, from: (o.origin && (o.origin.from || o.origin.senderTaskId)) || 'agent', text: clip(report, MAX_TEXT) }] };
+  }
+  if (kind === 'task-notification' || /^\s*<task-notification>/.test(text)) {
+    return { ...base, blocks: [{ t: 'event', kind: 'task', taskId: tag(text, 'task-id'), toolUseId: tag(text, 'tool-use-id'), status: tag(text, 'status') || 'completed', text: tag(text, 'summary') || 'Task finished' }] };
+  }
+  if (o.isCompactSummary) return { ...base, blocks: [{ t: 'event', kind: 'compact', text: clip(text, MAX_TEXT) }] };
+  const out = tag(text, 'local-command-stdout');
+  if (out !== null && /^\s*<local-command-stdout>/.test(text)) return out ? { ...base, blocks: [{ t: 'event', kind: 'stdout', text: clip(out, MAX_RESULT) }] } : null;
+  const err = tag(text, 'local-command-stderr');
+  if (err !== null && /^\s*<local-command-stderr>/.test(text)) return err ? { ...base, blocks: [{ t: 'event', kind: 'stderr', text: clip(err, MAX_RESULT) }] } : null;
+  return undefined;   // a normal message
+}
+
+function normalize(o, opts = {}) {
   if (!o || (o.type !== 'user' && o.type !== 'assistant')) return null;
-  if (o.isSidechain || o.isMeta) return null;
+  if (o.isSidechain && !opts.sidechain) return null;
+  if (o.type === 'user' && o.message) {
+    const ev = classify(o);
+    if (ev !== undefined) return ev;
+  }
+  if (o.isMeta) return null;
+  // Synthetic user turns (loop plumbing, reminders) are not shown, like in the VS Code panel.
+  if (o.type === 'user' && o.isSynthetic && !(Array.isArray(o.message && o.message.content) && o.message.content.some(c => c.type === 'tool_result' || c.type === 'image'))) return null;
   const msg = o.message;
   if (!msg) return null;
   const blocks = [];
@@ -55,26 +93,36 @@ function normalize(o) {
         const t = c.text || '';
         if (!t.trim()) break;
         // Hide harness plumbing that the user never typed.
-        if (o.type === 'user' && /^\s*<(system-reminder|local-command-stdout|command-name|command-message|command-args)/.test(t)) {
+        if (o.type === 'user' && /^\s*<(system-reminder|local-command-stdout|local-command-caveat|command-name|command-message|command-args)/.test(t)) {
           const cmd = t.match(/<command-name>([^<]*)<\/command-name>/);
-          if (cmd) blocks.push({ t: 'text', text: cmd[1] });
+          const args = t.match(/<command-args>([\s\S]*?)<\/command-args>/);
+          if (cmd) blocks.push({ t: 'text', text: cmd[1].trim() + (args && args[1].trim() ? ' ' + args[1].trim() : '') });
           break;
         }
         blocks.push({ t: 'text', text: clip(t, MAX_TEXT) });
         break;
       }
-      case 'thinking':
-        if (c.thinking && c.thinking.trim()) blocks.push({ t: 'thinking', text: clip(c.thinking, MAX_TEXT) });
+      case 'thinking': {
+        const ms = o.thinking_duration_ms || (msg && msg.thinking_duration_ms) || null;
+        if (c.thinking && c.thinking.trim()) blocks.push({ t: 'thinking', text: clip(c.thinking, MAX_TEXT), ms });
+        else if (ms) blocks.push({ t: 'thinking', text: '', ms });
         break;
+      }
       case 'tool_use':
         blocks.push({ t: 'tool_use', id: c.id, name: c.name, input: clipInput(c.input) });
         break;
-      case 'tool_result':
-        blocks.push({ t: 'tool_result', id: c.tool_use_id, text: clip(resultText(c.content), MAX_RESULT), isError: !!c.is_error });
+      case 'tool_result': {
+        const images = Array.isArray(c.content) ? c.content.filter(x => x.type === 'image').map(imageOf).filter(Boolean) : [];
+        const b = { t: 'tool_result', id: c.tool_use_id, text: clip(resultText(c.content), MAX_RESULT), isError: !!c.is_error };
+        if (images.length) b.images = images;
+        blocks.push(b);
         break;
-      case 'image':
-        blocks.push({ t: 'text', text: '[image]' });
+      }
+      case 'image': {
+        const img = imageOf(c);
+        blocks.push(img ? { t: 'image', ...img } : { t: 'text', text: '[image]' });
         break;
+      }
     }
   }
   if (!blocks.length) return null;
@@ -91,7 +139,7 @@ function parseLines(text) {
 }
 
 /** Read the last `limit` normalized entries of a transcript. */
-function readTranscript(file, limit = 300) {
+function readTranscript(file, limit = 300, opts = {}) {
   let text;
   try {
     const st = fs.statSync(file);
@@ -108,7 +156,7 @@ function readTranscript(file, limit = 300) {
       text = fs.readFileSync(file, 'utf8');
     }
   } catch { return { entries: [], size: 0 }; }
-  const entries = parseLines(text).map(normalize).filter(Boolean);
+  const entries = parseLines(text).map(o => normalize(o, opts)).filter(Boolean);
   return { entries: entries.slice(-limit), size: Buffer.byteLength(text) };
 }
 

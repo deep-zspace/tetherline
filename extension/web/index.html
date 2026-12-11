@@ -37,8 +37,9 @@
         <img src="icon.svg" alt="">
         <div class="brand-text"><b>Claude Remote</b><small><span id="conn" class="dot"></span><span id="host">connecting…</span></small></div>
       </div>
-      <button id="settings-btn" class="iconbtn" aria-label="Settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+      <button id="settings-btn" class="iconbtn" aria-label="Settings" data-icon="settings"></button>
     </header>
+    <div class="comp-row"><button id="comp-btn" class="comp-chip"><span data-icon="computer"></span><span id="comp-name">All computers</span><i id="comp-dot" class="cdot"></i><span data-icon="down" class="dd"></span></button></div>
     <main class="scroll" id="home-main">
       <div id="sync-warn" class="note warn" hidden>VS Code is reconnecting Claude tabs to Claude Remote. Reload VS Code if this doesn't clear.</div>
       <section id="needs-sec" hidden>
@@ -53,19 +54,19 @@
       <div class="bottom-pad"></div>
     </main>
     <div class="home-composer">
-      <button id="new-btn" class="fake-input"><span>Start a new task…</span><span class="plus">＋</span></button>
+      <button id="new-btn" class="fake-input"><span>Start a new task…</span><span class="plus" data-icon="plus"></span></button>
     </div>
   </section>
 
   <!-- ============ Session ============ -->
   <section id="v-session" class="view" hidden>
     <header class="topbar session-bar">
-      <button id="back" class="iconbtn" aria-label="Back"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <button id="back" class="iconbtn" aria-label="Back" data-icon="back"></button>
       <div class="s-head">
         <b id="s-title">Session</b>
         <small id="s-sub"></small>
       </div>
-      <button id="s-menu" class="iconbtn" aria-label="Session menu"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button>
+      <button id="s-menu" class="iconbtn" aria-label="Session menu" data-icon="more"></button>
     </header>
     <main class="scroll" id="feed"></main>
     <div id="s-pending"></div>
@@ -73,18 +74,20 @@
       <div id="statusline" class="statusline" hidden><span class="spark">✻</span><span id="status-text">Working…</span><button id="esc" class="link">Stop</button></div>
       <div id="waiting-bar" class="waitbar" hidden><span>Claude is waiting for your reply</span><button id="release" class="link">Let it finish</button></div>
       <div id="palette" class="palette" hidden></div>
+      <div id="sbar" class="sbar"><button id="agents-btn" class="schip agents" hidden>agents</button><span id="s-ctx" class="schip" hidden></span><span id="s-age" class="schip" hidden></span></div>
       <div class="composer">
         <div id="attachments" class="attachments" hidden></div>
         <textarea id="input" rows="1" placeholder="Reply to Claude…" enterkeyhint="send"></textarea>
         <div class="ctrl-row">
-          <button id="attach-btn" class="cbtn round" aria-label="Attach photo"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+          <button id="attach-btn" class="cbtn round" aria-label="Add photo or file" data-icon="plus"></button>
           <input id="file" type="file" accept="image/*" multiple hidden>
-          <button id="cmd-btn" class="cbtn" title="Commands">/</button>
+          <input id="cam" type="file" accept="image/*" capture="environment" hidden>
+          <button id="cmd-btn" class="cbtn round" title="Commands" data-icon="slash"></button>
           <button id="mode-btn" class="cbtn mode"><span id="mode-icon"></span><span id="mode-label">Ask</span></button>
-          <button id="model-btn" class="cbtn model"><span id="model-label">Model</span><svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg></button>
+          <button id="model-btn" class="cbtn model"><span id="model-label">Model</span><span data-icon="down" class="dd"></span></button>
           <span class="grow"></span>
-          <button id="mic" class="cbtn round" aria-label="Voice"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
-          <button id="send" class="send" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+          <button id="mic" class="cbtn round" aria-label="Voice" data-icon="mic"></button>
+          <button id="send" class="send" aria-label="Send" data-icon="send"></button>
         </div>
       </div>
     </footer>

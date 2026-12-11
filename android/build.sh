@@ -15,7 +15,7 @@ rm -rf build && mkdir -p build/gen build/classes build/dex
 rm -rf assets/app && mkdir -p assets/app && cp ../extension/web/* assets/app/
 "$BT/aapt2" compile --dir res -o build/res.zip
 "$BT/aapt2" link -I "$PLAT" --manifest AndroidManifest.xml -A assets --java build/gen \
-  --min-sdk-version 26 --target-sdk-version 35 --version-code 3 --version-name 0.3.0 \
+  --min-sdk-version 26 --target-sdk-version 35 --version-code 4 --version-name 0.4.0 \
   -o build/base.apk build/res.zip
 javac -nowarn -Xlint:-options --release 11 -cp "$PLAT" -d build/classes $(find build/gen src -name '*.java') 2>&1 | grep -v '^Note:' || true
 [ -n "$(find build/classes -name 'MainActivity.class')" ] || { echo "javac failed"; exit 1; }

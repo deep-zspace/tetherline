@@ -48,6 +48,14 @@ public class MainActivity extends Activity {
     static final int REQ_VOICE = 41;
     static final int REQ_FILE = 42;
     private ValueCallback<Uri[]> fileCallback;
+    private Uri cameraUri;
+
+    /** Remove the empty MediaStore entry when no photo was taken. */
+    void dropCameraUri() {
+        if (cameraUri == null) return;
+        try { getContentResolver().delete(cameraUri, null, null); } catch (Exception ignored) { }
+        cameraUri = null;
+    }
     static final int NOTIF_ID = 7;
 
     private WebView web;
@@ -85,19 +93,41 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
-        s.setUserAgentString(s.getUserAgentString() + " ClaudeRemoteAndroid/0.3");
+        s.setUserAgentString(s.getUserAgentString() + " ClaudeRemoteAndroid/0.4");
         web.addJavascriptInterface(new Bridge(), "ClaudeRemoteNative");
         web.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
                 if (fileCallback != null) fileCallback.onReceiveValue(null);
                 fileCallback = callback;
-                Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
-                pick.addCategory(Intent.CATEGORY_OPENABLE);
-                pick.setType("image/*");
-                pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
-                try { startActivityForResult(Intent.createChooser(pick, "Attach photo"), REQ_FILE); }
-                catch (ActivityNotFoundException e) { fileCallback = null; return false; }
+                // Camera: the photo is written to a MediaStore entry we create (no FileProvider needed).
+                Intent cam = null;
+                cameraUri = null;
+                try {
+                    android.content.ContentValues v = new android.content.ContentValues();
+                    v.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, "claude-remote-" + System.currentTimeMillis() + ".jpg");
+                    v.put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+                    if (Build.VERSION.SDK_INT >= 29) v.put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Claude Remote");
+                    cameraUri = getContentResolver().insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+                    if (cameraUri != null) {
+                        cam = new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
+                        cam.putExtra(android.provider.MediaStore.EXTRA_OUTPUT, cameraUri);
+                        cam.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                    }
+                } catch (Exception e) { cam = null; }
+                Intent launch;
+                if (params.isCaptureEnabled() && cam != null) {
+                    launch = cam;
+                } else {
+                    Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+                    pick.addCategory(Intent.CATEGORY_OPENABLE);
+                    pick.setType("image/*");
+                    pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
+                    launch = Intent.createChooser(pick, "Attach photo");
+                    if (cam != null) launch.putExtra(Intent.EXTRA_INITIAL_INTENTS, new Intent[]{cam});
+                }
+                try { startActivityForResult(launch, REQ_FILE); }
+                catch (ActivityNotFoundException e) { fileCallback = null; dropCameraUri(); return false; }
                 return true;
             }
         });
@@ -253,13 +283,17 @@ public class MainActivity extends Activity {
         if (req == REQ_FILE) {
             if (fileCallback == null) return;
             Uri[] uris = null;
-            if (result == RESULT_OK && data != null) {
-                if (data.getClipData() != null) {
-                    int n = data.getClipData().getItemCount();
-                    uris = new Uri[n];
-                    for (int i = 0; i < n; i++) uris[i] = data.getClipData().getItemAt(i).getUri();
-                } else if (data.getData() != null) uris = new Uri[]{data.getData()};
+            if (result == RESULT_OK && data != null && data.getClipData() != null) {
+                int n = data.getClipData().getItemCount();
+                uris = new Uri[n];
+                for (int i = 0; i < n; i++) uris[i] = data.getClipData().getItemAt(i).getUri();
+            } else if (result == RESULT_OK && data != null && data.getData() != null) {
+                uris = new Uri[]{data.getData()};
+            } else if (result == RESULT_OK && cameraUri != null) {
+                uris = new Uri[]{cameraUri};   // the camera wrote the photo where we asked
             }
+            if (uris == null || cameraUri == null || !java.util.Arrays.asList(uris).contains(cameraUri)) dropCameraUri();
+            else cameraUri = null;
             fileCallback.onReceiveValue(uris);
             fileCallback = null;
             return;
