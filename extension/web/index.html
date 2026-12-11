@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#262624" media="(prefers-color-scheme: dark)">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Claude Remote</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="device">
+<div id="app">
+
+  <!-- ============ Setup ============ -->
+  <section id="v-setup" class="view" hidden>
+    <div class="setup">
+      <img class="logo" src="icon.svg" alt="">
+      <h1>Claude Remote</h1>
+      <p>Control Claude Code on your computer from here.</p>
+      <ol>
+        <li>In VS Code, open the command palette and run <b>Claude Remote: Pair Phone</b>.</li>
+        <li>Scan the QR code, or paste the link below.</li>
+      </ol>
+      <input id="pair-input" type="url" placeholder="Paste pairing link" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <button id="pair-btn" class="btn primary wide">Connect</button>
+      <p id="pair-err" class="err"></p>
+    </div>
+  </section>
+
+  <!-- ============ Home ============ -->
+  <section id="v-home" class="view" hidden>
+    <header class="topbar">
+      <div class="brand">
+        <img src="icon.svg" alt="">
+        <div class="brand-text"><b>Claude Remote</b><small><span id="conn" class="dot"></span><span id="host">connecting…</span></small></div>
+      </div>
+      <button id="away-btn" class="chip" title="Away mode: desktop sessions send approvals and replies to this phone"><span class="sw"><i></i></span>Away</button>
+    </header>
+    <main class="scroll" id="home-main">
+      <div id="hooks-warn" class="note warn" hidden>Hooks aren't installed, so desktop sessions won't show up here. In VS Code, run <b>Claude Remote: Install Claude Code Hooks</b>, then restart your Claude sessions.</div>
+      <section id="needs-sec" hidden>
+        <h3 class="section">Needs you</h3>
+        <div id="needs"></div>
+      </section>
+      <h3 class="section">Active</h3>
+      <div id="live" class="rows"></div>
+      <div id="live-empty" class="empty">No active sessions. Start one below, or open Claude Code on your computer.</div>
+      <h3 class="section">Recent</h3>
+      <div id="recent" class="rows"></div>
+      <div class="bottom-pad"></div>
+    </main>
+    <div class="home-composer">
+      <button id="new-btn" class="fake-input"><span>Start a new task…</span><span class="plus">＋</span></button>
+    </div>
+  </section>
+
+  <!-- ============ Session ============ -->
+  <section id="v-session" class="view" hidden>
+    <header class="topbar session-bar">
+      <button id="back" class="iconbtn" aria-label="Back"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <div class="s-head">
+        <b id="s-title">Session</b>
+        <small id="s-sub"></small>
+      </div>
+      <button id="s-menu" class="iconbtn" aria-label="Session menu"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button>
+    </header>
+    <div id="mirror-note" class="mirror-note" hidden>
+      <span>Mirroring a desktop session. Approvals and replies work here.</span>
+      <button id="takeover" class="link">Take full control</button>
+    </div>
+    <main class="scroll" id="feed"></main>
+    <div id="s-pending"></div>
+    <footer class="composer-wrap">
+      <div id="statusline" class="statusline" hidden><span class="spark">✻</span><span id="status-text">Working…</span><button id="esc" class="link">Stop</button></div>
+      <div id="waiting-bar" class="waitbar" hidden><span>Claude is waiting for your reply</span><button id="release" class="link">Hand back to desktop</button></div>
+      <div id="palette" class="palette" hidden></div>
+      <div class="composer">
+        <textarea id="input" rows="1" placeholder="Reply to Claude…" enterkeyhint="send"></textarea>
+        <div class="ctrl-row">
+          <button id="cmd-btn" class="cbtn" title="Commands">/</button>
+          <button id="mode-btn" class="cbtn mode"><span id="mode-icon"></span><span id="mode-label">Ask</span></button>
+          <button id="model-btn" class="cbtn model"><span id="model-label">Model</span><svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg></button>
+          <span class="grow"></span>
+          <button id="mic" class="cbtn round" aria-label="Voice"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+          <button id="send" class="send" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+        </div>
+      </div>
+    </footer>
+  </section>
+
+  <!-- ============ Bottom sheet ============ -->
+  <div id="sheet" class="sheet" hidden>
+    <div class="sheet-card" role="dialog">
+      <div class="grabber"></div>
+      <div id="sheet-body"></div>
+    </div>
+  </div>
+
+  <div id="toasts"></div>
+</div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,45 @@
+{
+  "name": "claude-remote",
+  "displayName": "Claude Remote",
+  "description": "Control your Claude Code sessions (CLI, VS Code, any provider incl. Bedrock) from your phone: live transcript, approvals, plans, questions, voice prompts.",
+  "version": "0.1.0",
+  "publisher": "local",
+  "license": "MIT",
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Other", "AI"],
+  "keywords": ["claude", "claude code", "remote", "bedrock", "phone", "android"],
+  "icon": "media/icon.png",
+  "main": "./extension.js",
+  "activationEvents": ["onStartupFinished"],
+  "contributes": {
+    "commands": [
+      { "command": "claudeRemote.menu", "title": "Claude Remote: Menu" },
+      { "command": "claudeRemote.showPairing", "title": "Claude Remote: Pair Phone (QR code)" },
+      { "command": "claudeRemote.toggleAway", "title": "Claude Remote: Toggle Away Mode" },
+      { "command": "claudeRemote.installHooks", "title": "Claude Remote: Install Claude Code Hooks" },
+      { "command": "claudeRemote.uninstallHooks", "title": "Claude Remote: Remove Claude Code Hooks" },
+      { "command": "claudeRemote.regenerateToken", "title": "Claude Remote: Regenerate Access Token" },
+      { "command": "claudeRemote.openInBrowser", "title": "Claude Remote: Open Remote UI in Browser" },
+      { "command": "claudeRemote.openPanel", "title": "Claude Remote: Open Panel" },
+      { "command": "claudeRemote.start", "title": "Claude Remote: Start Bridge" },
+      { "command": "claudeRemote.stop", "title": "Claude Remote: Stop Bridge" }
+    ],
+    "keybindings": [
+      { "command": "claudeRemote.toggleAway", "key": "ctrl+alt+r", "mac": "cmd+alt+r" }
+    ],
+    "configuration": {
+      "title": "Claude Remote",
+      "properties": {
+        "claudeRemote.port": { "type": "number", "default": 8765, "description": "Port of the bridge server. Re-install the hooks after changing it." },
+        "claudeRemote.host": { "type": "string", "default": "0.0.0.0", "description": "Interface to listen on. Use your Tailscale IP to expose it only on your tailnet, or 127.0.0.1 with a tunnel." },
+        "claudeRemote.autoStart": { "type": "boolean", "default": true, "description": "Start the bridge when VS Code starts." },
+        "claudeRemote.claudePath": { "type": "string", "default": "claude", "description": "Path to the claude CLI, used to resume idle sessions and start new ones from the phone." },
+        "claudeRemote.holdMinutes": { "type": "number", "default": 55, "description": "How long a session waits for your phone (approval, question, or your next message) before giving control back. Max 58." },
+        "claudeRemote.idleMinutes": { "type": "number", "default": 30, "description": "Phone-controlled sessions shut their claude process down after this many idle minutes (they resume automatically on your next message)." },
+        "claudeRemote.allowBypassPermissions": { "type": "boolean", "default": false, "description": "Offer 'Bypass permissions' mode on the phone for sessions it controls." },
+        "claudeRemote.publicUrl": { "type": "string", "default": "", "description": "Optional public base URL (e.g. https://my-box.tailnet.ts.net from `tailscale serve`, or a Cloudflare tunnel) to show on the pairing screen." },
+        "claudeRemote.desktopNotifications": { "type": "boolean", "default": true, "description": "Also show remote approvals as VS Code notifications, so you can answer at whichever device you're at." }
+      }
+    }
+  }
+}
