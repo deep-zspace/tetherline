@@ -41,27 +41,31 @@ jobs:
           KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
+          # Android installs updates only when they're signed with the same key, so never ship an
+          # APK signed with a throwaway key: without the release key, the release has no APK.
+          if [ -z "$KEYSTORE_B64" ]; then echo "::warning::ANDROID_KEYSTORE_BASE64 is not set; skipping the APK"; exit 0; fi
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" > /dev/null
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
-            export KEYSTORE="$RUNNER_TEMP/release.jks"
-          else
-            echo "::warning::ANDROID_KEYSTORE_BASE64 is not set; the APK is signed with a throwaway debug key"
-            unset KS_PASS KS_ALIAS
-          fi
-          android/build.sh
-          mkdir -p dist && cp android/Tetherline.apk "dist/tetherline-$VER.apk"
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          KEYSTORE="$RUNNER_TEMP/release.jks" android/build.sh
           rm -f "$RUNNER_TEMP/release.jks"
+          mkdir -p dist && cp android/Tetherline.apk "dist/tetherline-$VER.apk"
 
       - name: Checksums
-        run: cd dist && sha256sum *.vsix *.apk > SHA256SUMS.txt && cat SHA256SUMS.txt
+        run: cd dist && sha256sum *.vsix $(ls *.apk 2>/dev/null) > SHA256SUMS.txt && cat SHA256SUMS.txt
 
       - name: GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/*.vsix dist/*.apk dist/SHA256SUMS.txt \
-            --title "Tetherline $VER" --generate-notes --verify-tag
+          FILES="dist/*.vsix $(ls dist/*.apk 2>/dev/null) dist/SHA256SUMS.txt"
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            # A maintainer already published this release (for example with a locally signed APK).
+            # Replace its files only when CI built a complete, signed set.
+            if ls dist/*.apk > /dev/null 2>&1; then gh release upload "$GITHUB_REF_NAME" $FILES --clobber
+            else echo "Release exists and CI has no signed APK; leaving its files as they are"; fi
+          else
+            gh release create "$GITHUB_REF_NAME" $FILES --title "Tetherline $VER" --generate-notes --verify-tag
+          fi
 
       - name: Publish to the VS Code Marketplace
         env:
