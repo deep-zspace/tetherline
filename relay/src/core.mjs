@@ -150,7 +150,12 @@ export async function githubExchange(code, { clientId, clientSecret, redirectUri
     body: JSON.stringify({ client_id: clientId, client_secret: clientSecret, code, redirect_uri: redirectUri }),
   });
   const j = await r.json().catch(() => ({}));
-  if (!j || typeof j.access_token !== 'string') throw httpError(400, 'GitHub sign-in failed or expired. Try again.');
+  if (!j || typeof j.access_token !== 'string') {
+    // GitHub's error code (e.g. incorrect_client_credentials, bad_verification_code) is safe to show and
+    // tells the user or the relay owner what to fix.
+    const code = j && typeof j.error === 'string' && /^[a-z_]{1,60}$/.test(j.error) ? j.error : `http_${r.status}`;
+    throw Object.assign(httpError(400, 'GitHub sign-in failed or expired. Try again.'), { reason: code });
+  }
   return j.access_token;
 }
 
@@ -508,7 +513,8 @@ async function githubCallback(url, ctx) {
       if (ctx.waitUntil) ctx.waitUntil(revoke); else await revoke;
     }
   } catch (e) {
-    return html(e.status && e.status < 500 ? 400 : 502, page('Sign-in failed', 'GitHub did not complete the sign-in. Go back to Tetherline and try again.'));
+    const reason = e.reason || (e.status ? `profile_${e.status}` : 'relay_error');
+    return html(e.status && e.status < 500 ? 400 : 502, page('Sign-in failed', `GitHub did not complete the sign-in. Go back to Tetherline and try again.<br><small style="opacity:.6">Reason: ${esc(reason)}</small>`));
   }
   const room = ctx.room('gh' + user.id);
   await room.setAccount(user);
