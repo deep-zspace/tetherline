@@ -291,8 +291,16 @@ class RelayLink extends EventEmitter {
       this.emitStatus();
     };
     ws.onmessage = ev => { if (this.ws === ws) { this.lastRx = this.now(); this.onRelayMessage(ev.data); } };
-    ws.onerror = () => { /* onclose follows */ };
+    // Some WebSocket clients (Node 22's) report a rejected handshake as an error with no close event,
+    // so treat an error before open as a close. onSocketClose ignores a socket it already handled.
+    ws.onerror = () => { if (!opened) this.onSocketClose(ws, 1006, false); };
     ws.onclose = ev => this.onSocketClose(ws, ev && ev.code, opened);
+    const handshake = setTimeout(() => {
+      if (opened || this.ws !== ws) return;
+      try { ws.close(); } catch { /* ignore */ }
+      this.onSocketClose(ws, 1006, false);
+    }, 15000);
+    if (handshake.unref) handshake.unref();
   }
 
   heartbeat(ws) {
