@@ -51,20 +51,23 @@ jobs:
           mkdir -p dist && cp android/Tetherline.apk "dist/tetherline-$VER.apk"
 
       - name: Checksums
-        run: cd dist && sha256sum *.vsix $(ls *.apk 2>/dev/null) > SHA256SUMS.txt && cat SHA256SUMS.txt
+        run: |
+          shopt -s nullglob
+          cd dist && sha256sum *.vsix *.apk > SHA256SUMS.txt && cat SHA256SUMS.txt
 
       - name: GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          FILES="dist/*.vsix $(ls dist/*.apk 2>/dev/null) dist/SHA256SUMS.txt"
+          shopt -s nullglob
+          APKS=(dist/*.apk)
           if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
             # A maintainer already published this release (for example with a locally signed APK).
             # Replace its files only when CI built a complete, signed set.
-            if ls dist/*.apk > /dev/null 2>&1; then gh release upload "$GITHUB_REF_NAME" $FILES --clobber
+            if [ ${#APKS[@]} -gt 0 ]; then gh release upload "$GITHUB_REF_NAME" dist/*.vsix "${APKS[@]}" dist/SHA256SUMS.txt --clobber
             else echo "Release exists and CI has no signed APK; leaving its files as they are"; fi
           else
-            gh release create "$GITHUB_REF_NAME" $FILES --title "Tetherline $VER" --generate-notes --verify-tag
+            gh release create "$GITHUB_REF_NAME" dist/*.vsix "${APKS[@]}" dist/SHA256SUMS.txt --title "Tetherline $VER" --generate-notes --verify-tag
           fi
 
       - name: Publish to the VS Code Marketplace
