@@ -1637,7 +1637,7 @@ function init() {
     if (d.length !== 6) { $('#pair-err').textContent = 'Enter the 6-digit code from VS Code.'; return; }
     if (base && location.protocol === 'https:' && base.startsWith('http:')) {
       // Browsers block http:// requests from an https:// page (mixed content).
-      $('#pair-err').textContent = 'This web app is served over HTTPS, so it can only reach computers over HTTPS (for example `tailscale serve`). Or open the http:// address directly.';
+      $('#pair-err').textContent = 'This web app is served over HTTPS, so it can only reach computers over HTTPS (for example with tailscale serve). Or open the http:// address directly.';
       return;
     }
     $('#pair-btn').disabled = true;
