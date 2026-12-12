@@ -14,6 +14,7 @@ on:
       - 'extension/web/e2e.js'
       - 'extension/bridge/ws.js'
       - '.github/workflows/relay.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -60,7 +61,7 @@ jobs:
 
   deploy:
     # Only from main, and only once the owner has added the Cloudflare secrets (docs/relay.md).
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     needs: [test, worker-bundle]
     runs-on: ubuntu-latest
     env:
@@ -68,6 +69,8 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       RELAY_GITHUB_CLIENT_ID: ${{ vars.RELAY_GITHUB_CLIENT_ID }}
       RELAY_PUBLIC_URL: ${{ vars.RELAY_PUBLIC_URL }}
+      RELAY_GITHUB_CLIENT_SECRET: ${{ secrets.RELAY_GITHUB_CLIENT_SECRET }}
+      RELAY_STATE_SECRET: ${{ secrets.RELAY_STATE_SECRET }}
     steps:
       - name: Skip when Cloudflare is not set up
         if: env.CLOUDFLARE_API_TOKEN == ''
@@ -88,3 +91,11 @@ jobs:
           if [ -n "$RELAY_GITHUB_CLIENT_ID" ]; then args+=(--var "GITHUB_CLIENT_ID:$RELAY_GITHUB_CLIENT_ID"); fi
           if [ -n "$RELAY_PUBLIC_URL" ]; then args+=(--var "PUBLIC_URL:$RELAY_PUBLIC_URL"); fi
           npx --yes wrangler@4 deploy "${args[@]}"
+      - name: Upload relay secrets
+        if: env.CLOUDFLARE_API_TOKEN != ''
+        working-directory: relay
+        # Optional: lets the owner keep everything in GitHub (no local Node/wrangler needed).
+        # Values go through stdin, never the command line or the log.
+        run: |
+          if [ -n "$RELAY_GITHUB_CLIENT_SECRET" ]; then printf '%s' "$RELAY_GITHUB_CLIENT_SECRET" | npx --yes wrangler@4 secret put GITHUB_CLIENT_SECRET; fi
+          if [ -n "$RELAY_STATE_SECRET" ]; then printf '%s' "$RELAY_STATE_SECRET" | npx --yes wrangler@4 secret put STATE_SECRET; fi

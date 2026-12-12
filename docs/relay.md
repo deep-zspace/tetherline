@@ -107,6 +107,21 @@ Check that it works: `curl https://tetherline-relay.<subdomain>.workers.dev/api/
 - Keep `tetherline://auth` for the Android app.
 - Each entry must be `https://`, or `http://` on localhost only.
 
+### Deploy from GitHub only (no Node on your computer)
+
+Everything above can run in GitHub Actions instead of `npx wrangler` on your machine. Add these under **Settings → Secrets and variables → Actions** (or with `gh secret set` / `gh variable set`), then run the **Relay** workflow (Actions → Relay → Run workflow):
+
+| Kind | Name | Value |
+|---|---|---|
+| Secret | `CLOUDFLARE_API_TOKEN` | A Cloudflare API token from the **Edit Cloudflare Workers** template |
+| Secret | `CLOUDFLARE_ACCOUNT_ID` | Your Cloudflare account ID (dashboard → Workers & Pages, right side) |
+| Secret | `RELAY_GITHUB_CLIENT_SECRET` | The OAuth App's client secret |
+| Secret | `RELAY_STATE_SECRET` | 48+ random characters, e.g. `openssl rand -base64 48` |
+| Variable | `RELAY_GITHUB_CLIENT_ID` | The OAuth App's client ID |
+| Variable | `RELAY_PUBLIC_URL` | `https://tetherline-relay.<subdomain>.workers.dev` |
+
+The workflow deploys the Worker, then uploads the two secrets to Cloudflare through stdin (never on the command line or in the log).
+
 ### 4. Deploys from GitHub Actions (optional)
 
 `.github/workflows/relay.yml` tests every change to `relay/**`. On pushes to `main`, it also deploys, but only once these are set:
