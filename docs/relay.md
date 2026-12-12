@@ -76,7 +76,7 @@ You need a Cloudflare account, a GitHub account, and Node 22+ locally, or you ca
 
 1. Sign up at <https://dash.cloudflare.com/sign-up>. No card is needed for the free Workers plan.
 2. Open **Workers & Pages** once, and pick your `workers.dev` subdomain.
-3. Your relay will be at `https://tetherline-relay.<subdomain>.workers.dev`. That address is your `PUBLIC_URL`.
+3. Your relay will be at `https://relay.<subdomain>.workers.dev`. That address is your `PUBLIC_URL`.
 
 ### 2. Create the GitHub OAuth App
 
@@ -84,7 +84,7 @@ You need a Cloudflare account, a GitHub account, and Node 22+ locally, or you ca
 2. Fill it in:
    - **Application name:** `Tetherline`
    - **Homepage URL:** your web app, for example `https://deep-zspace.github.io/tetherline/`
-   - **Authorization callback URL:** `{PUBLIC_URL}/auth/github/callback`, for example `https://tetherline-relay.<subdomain>.workers.dev/auth/github/callback`
+   - **Authorization callback URL:** `{PUBLIC_URL}/auth/github/callback`, for example `https://relay.<subdomain>.workers.dev/auth/github/callback`
    - Turn **Enable Device Flow** on. Computers sign in with it.
 3. Note the **Client ID**, then use **Generate a new client secret** and copy the secret. You'll only see it once.
 
@@ -100,7 +100,7 @@ openssl rand -base64 48 | npx wrangler@4 secret put STATE_SECRET
 
 `STATE_SECRET` signs sign-in state. It must be at least 32 characters, and GitHub sign-in stays off until it is set. Secrets are stored encrypted by Cloudflare. They are never in `wrangler.toml` or the repository.
 
-Check that it works: `curl https://tetherline-relay.<subdomain>.workers.dev/api/info` should show `"github":true`.
+Check that it works: `curl https://relay.<subdomain>.workers.dev/api/info` should show `"github":true`.
 
 **If your web app is not at `https://deep-zspace.github.io/tetherline/`,** edit `RETURN_URLS` in `relay/wrangler.toml`. It is a comma-separated list of the addresses sign-in may return to:
 
@@ -118,7 +118,7 @@ Everything above can run in GitHub Actions instead of `npx wrangler` on your mac
 | Secret | `RELAY_GITHUB_CLIENT_SECRET` | The OAuth App's client secret |
 | Secret | `RELAY_STATE_SECRET` | 48+ random characters, e.g. `openssl rand -base64 48` |
 | Variable | `RELAY_GITHUB_CLIENT_ID` | The OAuth App's client ID |
-| Variable | `RELAY_PUBLIC_URL` | `https://tetherline-relay.<subdomain>.workers.dev` |
+| Variable | `RELAY_PUBLIC_URL` | `https://relay.<subdomain>.workers.dev` |
 
 The workflow deploys the Worker, then uploads the two secrets to Cloudflare through stdin (never on the command line or in the log).
 

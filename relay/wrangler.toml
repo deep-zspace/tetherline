@@ -1,7 +1,7 @@
 # Tetherline Relay on Cloudflare Workers. Setup: docs/relay.md.
 #   npx wrangler@4 deploy            (from this folder)
 # Secrets (never in this file):  wrangler secret put GITHUB_CLIENT_SECRET / STATE_SECRET
-name = "tetherline-relay"
+name = "relay"
 main = "src/worker.mjs"
 compatibility_date = "2026-06-01"
 workers_dev = true
@@ -23,4 +23,4 @@ new_sqlite_classes = ["AccountRoom"]
 RETURN_URLS = "https://deep-zspace.github.io/tetherline/,tetherline://auth"
 # GITHUB_CLIENT_ID and PUBLIC_URL are passed at deploy time (`--var`, see
 # .github/workflows/relay.yml), so forks don't inherit someone else's OAuth app. PUBLIC_URL
-# defaults to the address the Worker is reached at (https://tetherline-relay.<you>.workers.dev).
+# defaults to the address the Worker is reached at (https://relay.<you>.workers.dev).

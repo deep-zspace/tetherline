@@ -158,9 +158,9 @@
         },
         "tetherline.relayUrl": {
           "type": "string",
-          "default": "",
+          "default": "https://relay.tetherline.workers.dev",
           "scope": "machine",
-          "markdownDescription": "Tetherline relay used by **Sign In with GitHub (Use Anywhere)**, e.g. `https://relay.example.com`. Must be `https://`. The relay only forwards end-to-end encrypted messages; every phone is still approved on this computer. Leave empty to be asked when you sign in."
+          "markdownDescription": "Tetherline relay used by **Sign In with GitHub (Use Anywhere)**. The default is the public Tetherline relay; set your own (`https://…`) if you self-host one. The relay only forwards end-to-end encrypted messages; every phone is still approved on this computer."
         },
         "tetherline.publicUrl": {
           "type": "string",
