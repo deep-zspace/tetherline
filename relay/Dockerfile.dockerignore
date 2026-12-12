@@ -1,0 +1,6 @@
+# Used by BuildKit for `docker build -f relay/Dockerfile .` (repo root context):
+# send only what the image needs.
+*
+!relay/src/
+!extension/bridge/ws.js
+relay/src/**/*.test.*

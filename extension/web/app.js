@@ -3,7 +3,21 @@
 
 const $ = s => document.querySelector(s);
 const NATIVE = window.TetherlineNative || null;     // injected by the Android app
+const E2E = window.TetherlineE2E || null;           // e2e.js: keys, Channel, safety codes (loaded first)
 if (/[?&]embed=1/.test(location.search)) document.documentElement.classList.add('embed');
+
+// ================================================================== codes
+// Wi-Fi pairing codes are 8 Crockford base32 characters ("K7QF-9XWM", 40 bits). Typed codes are
+// normalized like e2e.js does (O→0, I/L→1, separators dropped) so look-alikes never fail.
+const CODE_RE = /^[0-9A-HJKMNP-TV-Z]{8}$/;
+const normCode = s => (E2E ? E2E.normalizeCode(s) : String(s || '').toUpperCase().replace(/O/g, '0').replace(/[IL]/g, '1').replace(/[^0-9A-Z]/g, ''));
+const codeChars = s => normCode(s).replace(/[^0-9A-HJKMNP-TV-Z]/g, '');
+/** Reads `k` from a "#a=1&b=2" style string without URLSearchParams turning '+' into spaces. */
+function fragParam(raw, k) {
+  const m = String(raw || '').replace(/^#/, '').match(new RegExp('(?:^|&)' + k + '=([^&]*)'));
+  if (!m) return null;
+  try { return decodeURIComponent(m[1]); } catch { return null; }
+}
 
 // ================================================================== icons (one consistent stroke set)
 const ICON_PATHS = {
@@ -53,6 +67,11 @@ const ICON_PATHS = {
   link: '<path d="M10 14a5 5 0 0 0 7.1 0l3-3a5 5 0 0 0-7.1-7.1l-1 1M14 10a5 5 0 0 0-7.1 0l-3 3a5 5 0 0 0 7.1 7.1l1-1"/>',
   ultra: '<path d="M13 2L4 14h7l-1 8 9-12h-7z"/><path d="M20 3v4M22 5h-4"/>',
   brain: '<path d="M9 4a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 2 5 3 3 0 0 0 3 3h0a3 3 0 0 0 3-3V7a3 3 0 0 0-3-3zM15 4a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-2 5 3 3 0 0 1-3 3h0a3 3 0 0 1-3-3"/>',
+  // GitHub mark drawn as an outline so it matches the rest of this stroke set.
+  github: '<path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/>',
+  shield: '<path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/>',
+  logout: '<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l-5-5 5-5M5 12h11"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
 };
 function icon(name, cls) {
   return `<svg class="ico ${cls || ''}" viewBox="0 0 24 24" aria-hidden="true">${ICON_PATHS[name] || ICON_PATHS.info}</svg>`;
@@ -79,28 +98,46 @@ function applyTheme() {
 applyTheme();
 
 // ================================================================== computers (hosts)
-// Each paired computer: { id, name, base ('' = this page's own bridge), token }.
-function loadHosts() { try { const h = JSON.parse(store.get('cr.hosts') || '[]'); return Array.isArray(h) ? h : []; } catch { return []; } }
+// Each paired computer: { id, name, base ('' = this page's own bridge), token } (Wi-Fi / Tailscale),
+// or { id: 'r:<deviceId>', name, relay: { deviceId } } for a computer reached through the relay.
+const DEV_ID_RE = /^[A-Za-z0-9_-]{8,40}$/;
+function loadHosts() {
+  try {
+    const h = JSON.parse(store.get('cr.hosts') || '[]');
+    if (!Array.isArray(h)) return [];
+    return h.filter(x => x && typeof x.id === 'string' && (x.relay ? DEV_ID_RE.test(x.relay.deviceId) && x.id === 'r:' + x.relay.deviceId : typeof x.token === 'string'));
+  } catch { return []; }
+}
 function saveHosts() {
-  store.set('cr.hosts', JSON.stringify(HOSTS.map(h => ({ id: h.id, name: h.name, base: h.base, token: h.token }))));
-  if (NATIVE && NATIVE.setHasHosts) NATIVE.setHasHosts(HOSTS.length > 0);
+  store.set('cr.hosts', JSON.stringify(HOSTS.map(h => h.relay
+    ? { id: h.id, name: h.name, relay: { deviceId: h.relay.deviceId } }
+    : { id: h.id, name: h.name, base: h.base, token: h.token })));
+  if (NATIVE && NATIVE.setHasHosts) NATIVE.setHasHosts(hasAny());
 }
 let HOSTS = loadHosts();
+let Relay = null;       // the RelayHub, created once its class is defined (below)
+/** Anything to show on the home screen: a paired computer, or a GitHub sign-in (computers may follow). */
+const hasAny = () => HOSTS.length > 0 || !!(Relay && Relay.signedIn);
 const RT = new Map();   // id -> runtime { es, state, recent, clientId, connected }
-let PENDING_PAIR = null, PENDING_ADD = null;
+let PENDING_PAIR = null, PENDING_ADD = null, PENDING_LOGIN = null, PENDING_ERR = null;
 (function readHash() {
-  const h = location.hash;
-  const t = h.match(/token=([^&]+)/);
-  const c = h.match(/(?:pair|code)=(\d{6})/);
-  const a = h.match(/add=([^&]+)/);
-  if (t && SAME_ORIGIN) upsertHost({ base: '', token: decodeURIComponent(t[1]), name: location.hostname });
+  const h = location.hash.replace(/^#/, '');
+  const t = fragParam(h, 'token');
+  const c = fragParam(h, 'pair') || fragParam(h, 'code');
+  const a = fragParam(h, 'add');
+  // Back from GitHub sign-in: the one-time code rides in the fragment (never sent to a server).
+  if (fragParam(h, 'relay_login')) PENDING_LOGIN = h;
+  if (t && SAME_ORIGIN) upsertHost({ base: '', token: t, name: location.hostname });
   // v0.2 single-computer storage
   const legacy = store.get('cr.token');
   if (legacy && SAME_ORIGIN && !HOSTS.length) upsertHost({ base: '', token: legacy, name: location.hostname });
   store.del('cr.token');
-  if (a && c) PENDING_ADD = { base: decodeURIComponent(a[1]), code: c[1] };
-  else if (c && SAME_ORIGIN) PENDING_PAIR = c[1];
-  if (t || c || a) history.replaceState(null, '', location.pathname + location.search);
+  const code = c ? normCode(c) : '';
+  if (c && !CODE_RE.test(code)) PENDING_ERR = "That pairing link has an old or broken code. Get a new one in VS Code.";
+  else if (a && code) PENDING_ADD = { base: a, code };
+  else if (code && SAME_ORIGIN) PENDING_PAIR = code;
+  // Codes and keys leave the address bar (and history) right away.
+  if (t || c || a || PENDING_LOGIN) history.replaceState(null, '', location.pathname + location.search);
 })();
 
 function upsertHost(h) {
@@ -152,6 +189,17 @@ const WHERE = { vscode: 'VS Code', phone: 'Running here', terminal: 'Terminal' }
 // ================================================================== api
 async function hostApi(h, method, path, body) {
   if (!h) throw new Error('No computer selected');
+  if (h.relay) {
+    // Relay computers are only reachable over their end-to-end encrypted channel: no HTTP fallback.
+    const c = Relay && Relay.channels.get(h.relay.deviceId);
+    if (!c || !c.ready) throw new Error(relayBlocked(h, c));
+    let res;
+    try { res = await c.request(method, path, body); }
+    catch (e) { throw new Error(e.message === 'timeout' ? `${h.name} didn't answer in time. Try again.` : relayBlocked(h, c)); }
+    if (!res || typeof res.status !== 'number') throw new Error(`${h.name} sent an unexpected answer`);
+    if (res.status >= 400) throw new Error((res.body && typeof res.body.error === 'string' && res.body.error) || `HTTP ${res.status}`);
+    return res.body || {};
+  }
   const live = RT.get(h.id);
   if (live && live.es && live.es.ready && path !== '/api/watch') {
     try {
@@ -198,15 +246,19 @@ async function pairHost(base, code) {
   return h;
 }
 window.onNativePair = async (base, code) => {
-  try { const h = await pairHost(normalizeBase(base), code); toast(`Paired with ${h.name}`); show('home'); }
-  catch (e) { toast(e.message, 'error'); }
+  try {
+    const c = normCode(code), b = normalizeBase(base);
+    if (!CODE_RE.test(c)) throw new Error('That pairing code is not valid. Get a new one in VS Code.');
+    if (!b) throw new Error("That address doesn't look right");
+    const h = await pairHost(b, c); S.addMode = false; toast(`Paired with ${h.name}`); show('home');
+  } catch (e) { toast(e.message, 'error'); }
 };
 
 function removeHost(id, revoked) {
   const r = RT.get(id); if (r && r.es) r.es.close(); RT.delete(id);
   HOSTS = HOSTS.filter(h => h.id !== id); saveHosts();
-  if (S.hostId === id) S.hostId = null;
-  if (!HOSTS.length) show('setup'); else if (S.view === 'home') renderHome();
+  if (S.hostId === id) { S.hostId = null; if (S.view === 'session') show('home'); }
+  if (!hasAny()) show('setup'); else if (S.view === 'home') renderHome();
   if (revoked) toast('A computer removed this phone. Pair again to reconnect.', 'error');
 }
 
@@ -310,21 +362,612 @@ class LiveSocket {
   close() { this.closed = true; clearInterval(this.watchdog); try { this.ws && this.ws.close(); } catch { /* ignore */ } if (this.sse) this.sse.close(); }
 }
 
+// ================================================================== relay (Sign in with GitHub)
+// See docs/relay-protocol.md. The relay only routes ciphertext between devices of one GitHub
+// account; every computer still approves this phone once (safety code, built from both keys and
+// commit/reveal nonces), the user confirms the code on this phone too, and this phone pins each
+// computer's public key on first approval. Pins are only reset by signing out.
+const RELAY_TOKEN_RE = /^gh\d{1,15}\.([A-Za-z0-9_-]{8,40})\.[A-Za-z0-9_-]{20,80}$/;
+const LOGIN_CODE_RE = /^gh\d{1,15}\.[A-Za-z0-9_-]{20,80}$/;
+const PUBKEY_RE = /^[A-Za-z0-9_-]{80,100}$/;          // raw P-256 point, base64url (87 chars)
+const MAX_RELAY_FRAME = 32 * 1024 * 1024;
+const MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+// Handler names a computer must never trigger by sending an event with that name.
+const INTERNAL_HANDLERS = new Set(['open', 'error', 'checkAuth', 'unauthorized', 'watchQuery', 'watchSid']);
+
+/** https only (plain http just for a relay on this machine); no credentials, query or fragment. */
+function normalizeRelayUrl(input) {
+  const s = String(input || '').trim();
+  if (!s || s.length > 300) return null;
+  let u;
+  try { u = new URL(/^https?:\/\//i.test(s) ? s : 'https://' + s); } catch { return null; }
+  const loopback = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(u.hostname);
+  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && loopback)) return null;
+  if (u.username || u.password || u.search || u.hash) return null;
+  return (u.origin + u.pathname).replace(/\/+$/, '');
+}
+const RELAY_DEFAULT = normalizeRelayUrl((document.querySelector('meta[name="tetherline-relay"]') || {}).content);
+const relayUrl = () => normalizeRelayUrl(store.get('cr.relayCustom')) || RELAY_DEFAULT;
+/** GitHub sign-in needs a relay, WebCrypto (secure pages only) and a way back into the app. */
+function canRelaySignIn() {
+  if (!relayUrl() || !E2E || !E2E.available()) return false;
+  return NATIVE ? typeof NATIVE.openExternal === 'function' : /^https?:$/.test(location.protocol);
+}
+const cleanName = s => String(s || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 60);
+/** Only GitHub's avatar host: anything else would let the relay make this phone fetch arbitrary URLs. */
+function safeAvatar(u) {
+  try { const x = new URL(String(u || '')); return x.protocol === 'https:' && x.hostname === 'avatars.githubusercontent.com' ? x.href : ''; } catch { return ''; }
+}
+function cleanAccount(a) {
+  a = a && typeof a === 'object' ? a : {};
+  const login = /^[A-Za-z0-9-]{1,39}$/.test(String(a.login || '')) ? String(a.login) : '';
+  return { login, name: cleanName(a.name), avatar: safeAvatar(a.avatar) };
+}
+function loadRelayState() {
+  try {
+    const s = JSON.parse(store.get('cr.relay') || 'null');
+    const m = s && RELAY_TOKEN_RE.exec(String(s.token || ''));
+    if (m && normalizeRelayUrl(s.url) === s.url && m[1] === s.deviceId) return { url: s.url, token: s.token, deviceId: s.deviceId, account: cleanAccount(s.account) };
+  } catch { /* corrupt: signed out */ }
+  return null;
+}
+function readMap(k) { try { const m = JSON.parse(store.get(k) || '{}'); return m && typeof m === 'object' && !Array.isArray(m) ? m : {}; } catch { return {}; } }
+/** deviceId -> pinned public key of each computer that approved this phone. */
+const relayPins = () => readMap('cr.relayPins');
+/** deviceId -> public key whose safety code the user confirmed on this phone (pinning requires that tap). */
+const relaySeen = () => readMap('cr.relaySeen');
+function setMapKey(k, id, v) { const m = readMap(k); if (v == null) delete m[id]; else m[id] = v; store.set(k, JSON.stringify(m)); }
+
+/** This phone's relay key pair. The private key is non-extractable and lives in IndexedDB. */
+const PhoneKey = {
+  mem: null,
+  open() {
+    return new Promise((resolve, reject) => {
+      if (!window.indexedDB) return reject(new Error('no IndexedDB'));
+      const r = indexedDB.open('tetherline', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('keys');
+      r.onsuccess = () => resolve(r.result);
+      r.onerror = () => reject(r.error || new Error('IndexedDB failed'));
+      r.onblocked = () => reject(new Error('IndexedDB blocked'));
+    });
+  },
+  async tx(mode, fn) {
+    const db = await this.open();
+    try {
+      return await new Promise((resolve, reject) => {
+        const t = db.transaction('keys', mode);
+        const req = fn(t.objectStore('keys'));
+        t.oncomplete = () => resolve(req && req.result);
+        t.onerror = t.onabort = () => reject(t.error || new Error('IndexedDB failed'));
+      });
+    } finally { db.close(); }
+  },
+  async load() {
+    if (this.mem) return this.mem;
+    try {
+      const v = await this.tx('readonly', s => s.get('phone'));
+      if (v && v.privateKey && typeof v.publicKey === 'string' && PUBKEY_RE.test(v.publicKey)) this.mem = v;
+    } catch { /* unavailable */ }
+    return this.mem;
+  },
+  /** A fresh key for every sign-in, so each sign-in is a new identity every computer approves. */
+  async create() {
+    const kp = await E2E.generateKeyPair(false);
+    this.mem = { privateKey: kp.privateKey, publicKey: kp.publicKey };
+    let persisted = false;
+    try { await this.tx('readwrite', s => s.put(this.mem, 'phone')); persisted = true; } catch { /* in memory only */ }
+    return { kp: this.mem, persisted };
+  },
+  async clear() { this.mem = null; try { await this.tx('readwrite', s => s.delete('phone')); } catch { /* nothing stored */ } },
+};
+
+const RELAY_STATUS = {
+  offline: 'Offline', connecting: 'Connecting', pending: 'Waiting for approval', approved: 'Connected',
+  denied: 'Denied', busy: 'Busy', 'key-changed': 'Key changed', unverified: 'Not verified',
+};
+
+/**
+ * One end-to-end encrypted conversation with one computer. Offers the same interface as
+ * LiveSocket (ready, request, watch, close + the handlers connectHost passes), plus `status`:
+ * 'offline' | 'connecting' | 'pending' (with `code` once the nonces are exchanged) | 'approved' |
+ * 'denied' | 'busy' (too many requests waiting on that computer) | 'key-changed' |
+ * 'unverified' (claimed approval without the user confirming a safety code here, or a nonce reveal
+ * that didn't match its commitment).
+ */
+class RelayChannel {
+  constructor(hub, deviceId) {
+    this.hub = hub; this.deviceId = deviceId; this.name = 'Computer';
+    this.publicKey = null; this.online = false; this.status = 'offline'; this.code = null; this.mismatch = false;
+    this.on = null; this.ch = null; this.keyFor = null; this.pending = new Map(); this.seq = 0; this.gen = 0; this.tries = 0;
+    // Safety code exchange for the current session: { sid, commit, nonce, code }. `approvedWaiting`:
+    // the computer said yes, but the user hasn't confirmed the code on this phone yet.
+    this.sas = null; this.approvedWaiting = false; this.tampered = false; this.lastHello = 0;
+    // seal/open are async: both directions go through queues so counters stay strictly ordered.
+    this.sendQ = Promise.resolve(); this.recvQ = Promise.resolve();
+  }
+  get ready() { return this.status === 'approved' && !!this.ch && this.ch.ready && this.hub.conn === 'open'; }
+  attach(on) { this.on = on; if (this.online) this.start(); }
+  close() { this.on = null; this.failPending('reconnecting'); }
+  blocked() { return this.status === 'key-changed' || this.status === 'unverified'; }
+
+  /** New presence info for this computer. */
+  update(d) {
+    let pin = relayPins()[this.deviceId];
+    // A computer that signed in again gets a new id but keeps its key: that key was already verified.
+    if (!pin && Object.values(relayPins()).includes(d.publicKey)) { setMapKey('cr.relayPins', this.deviceId, d.publicKey); pin = d.publicKey; }
+    const keyMoved = this.publicKey && this.publicKey !== d.publicKey;
+    this.publicKey = d.publicKey;
+    if (pin && pin !== d.publicKey) { this.online = !!d.online; this.gen++; clearTimeout(this.helloT); this.setStatus('key-changed'); return; }
+    if (this.status === 'key-changed') this.status = 'offline';   // the pinned key is back
+    if (d.online && (!this.online || keyMoved)) { this.online = true; this.tries = 0; this.start(); }
+    else if (!d.online && this.online) this.setOffline();
+  }
+
+  /** (Re)starts the session: derive the pair key if needed, then send a fresh hello. */
+  async start() {
+    if (this.blocked() && this.status !== 'unverified') return;
+    const hub = this.hub;
+    if (!this.online || hub.conn !== 'open' || !this.publicKey || !hub.key || !hub.state) { this.setStatus('offline'); return; }
+    const gen = ++this.gen;
+    clearTimeout(this.helloT); clearTimeout(this.busyT);
+    // A new session: the safety code (if any) belonged to the old one's nonces.
+    this.sas = null; this.code = null; this.mismatch = false; this.approvedWaiting = false; this.tampered = false;
+    this.lastHello = Date.now();
+    this.setStatus('connecting');
+    try {
+      if (this.keyFor !== this.publicKey) {
+        const pub = this.publicKey;
+        const key = await E2E.deriveKey(hub.key.privateKey, pub, hub.state.deviceId, this.deviceId);
+        if (gen !== this.gen) return;
+        this.ch = new E2E.Channel({ role: 'phone', myId: hub.state.deviceId, theirId: this.deviceId, key });
+        this.keyFor = pub;
+      }
+      const info = { name: deviceName(), login: (hub.state.account || {}).login || '' };
+      await this.enqueue(async () => {
+        if (gen !== this.gen) return;
+        const data = await this.ch.hello(info);
+        if (gen === this.gen) hub.raw({ t: 'msg', to: this.deviceId, data });
+      });
+      // No answer (computer busy or an older version): ask again, backing off.
+      const wait = Math.min(20000 * 2 ** this.tries++, 160000);
+      this.helloT = setTimeout(() => { if (gen === this.gen && this.status === 'connecting') this.start(); }, wait);
+    } catch (e) { console.error(e); if (gen === this.gen) this.setStatus('offline'); }
+  }
+
+  setOffline() {
+    this.online = false; this.gen++; clearTimeout(this.helloT);
+    if (!this.blocked()) this.setStatus('offline'); else this.failPending('reconnecting');
+  }
+
+  setStatus(s) {
+    const was = this.status;
+    this.status = s;
+    if (s !== 'approved') this.failPending('reconnecting');
+    if (was !== s) {
+      if (s === 'approved' && this.on && this.on.open) this.on.open();
+      else if (was === 'approved' && this.on && this.on.error) this.on.error();
+    }
+    this.hub.changed();
+  }
+
+  enqueue(fn) { const p = this.sendQ.then(fn); this.sendQ = p.catch(() => {}); return p; }
+  send(m) {
+    const gen = this.gen;
+    return this.enqueue(async () => {
+      if (gen !== this.gen || !this.ready) throw new Error('reconnecting');
+      const data = await this.ch.seal(m);
+      if (gen !== this.gen || !this.hub.raw({ t: 'msg', to: this.deviceId, data })) throw new Error('reconnecting');
+    });
+  }
+  rpc(payload) {
+    if (!this.ready) return Promise.reject(new Error('reconnecting'));
+    return new Promise((resolve, reject) => {
+      const id = ++this.seq;
+      const t = setTimeout(() => { this.pending.delete(id); reject(new Error('timeout')); this.resync(); }, 45000);
+      this.pending.set(id, { resolve, reject, t });
+      this.send({ ...payload, id }).catch(e => { const p = this.pending.get(id); if (p) { this.pending.delete(id); clearTimeout(p.t); reject(e); } });
+    });
+  }
+  request(method, path, body) { return this.rpc({ op: 'req', method, path, body }); }
+  media(ref) { return this.rpc({ op: 'media', ref }); }
+  watch(sessionId) { if (this.ready) this.send({ op: 'watch', sessionId }).catch(() => {}); }
+  failPending(why) {
+    for (const [, p] of this.pending) { clearTimeout(p.t); p.reject(new Error(why)); }
+    this.pending.clear();
+  }
+  /**
+   * An approved session stopped answering. The computer may have restarted its side (its relay
+   * socket reconnected without the relay ever reporting it offline, or the relay replayed an old
+   * hello): a fresh hello puts both ends back on one session. At most every 10 s.
+   */
+  resync() {
+    if (this.status === 'approved' && this.online && Date.now() - this.lastHello > 10000) this.start();
+  }
+
+  recv(data) {
+    if (data.length > MAX_RELAY_FRAME) return;
+    this.recvQ = this.recvQ.then(async () => {
+      if (!this.ch) return;
+      const f = await this.ch.open(data);   // null: forged, replayed, stale session or not for us
+      if (!f) return;
+      if (f.type === 'welcome') await this.onWelcome(f);
+      else if (f.type === 'data') this.onData(f.m);
+    }).catch(e => console.error(e));
+  }
+
+  async onWelcome(f) {
+    clearTimeout(this.helloT);
+    if (f.status === 'approved') {
+      const pin = relayPins()[this.deviceId];
+      if (pin && pin !== this.keyFor) { this.setStatus('key-changed'); return; }
+      if (!pin) {
+        // First approval: only trust a key whose safety code the user confirmed on this phone. A
+        // computer (or a relay posing as one) that claims "approved" without that step is refused.
+        if (relaySeen()[this.deviceId] !== this.keyFor) {
+          // Allowed on the computer before the tap here: wait for the user to confirm the code.
+          if (this.code && !this.mismatch && this.sas && this.ch && this.sas.sid === this.ch.sid) { this.approvedWaiting = true; this.setStatus('pending'); return; }
+          this.setStatus('unverified'); return;
+        }
+        setMapKey('cr.relayPins', this.deviceId, this.keyFor);
+      }
+      this.tries = 0; this.approvedWaiting = false;
+      this.setStatus('approved');
+    } else if (f.status === 'pending') await this.onPending(f);
+    else if (f.status === 'denied') {
+      if (f.reason === 'busy') {
+        // Too many phones waiting on that computer: no cooldown, so ask again in a while.
+        this.setStatus('busy');
+        const gen = this.gen;
+        clearTimeout(this.busyT);
+        this.busyT = setTimeout(() => { if (gen === this.gen && this.status === 'busy') this.start(); }, 60000);
+      } else this.setStatus('denied');
+    }
+  }
+
+  /**
+   * Safety code, commit/reveal (E2E.sasCode): the computer first commits to its nonce, we answer
+   * with ours, then it reveals its nonce and we check it against the commitment. Only one
+   * commitment and one reveal per session are accepted, so a relay in the middle gets one blind
+   * guess per session.
+   */
+  async onPending(f) {
+    const ch = this.ch, sid = ch && ch.sid, gen = this.gen;
+    if (!sid) return;
+    if (typeof f.commit === 'string') {
+      if (!/^[A-Za-z0-9_-]{43}$/.test(f.commit) || (this.sas && this.sas.sid === sid)) return;
+      const nonce = E2E.randomId(16);
+      this.sas = { sid, commit: f.commit, nonce, code: null };
+      this.code = null; this.mismatch = false; this.approvedWaiting = false;
+      this.setStatus('pending');
+      // Not awaited: sending goes through sendQ while we're still inside recvQ.
+      this.enqueue(async () => {
+        if (gen !== this.gen || this.ch !== ch || ch.sid !== sid) return;
+        const data = await ch.seal({ op: 'sas', nonce });
+        if (gen === this.gen) this.hub.raw({ t: 'msg', to: this.deviceId, data });
+      }).catch(e => console.error(e));
+      return;
+    }
+    if (typeof f.nonce === 'string') {
+      const s = this.sas;
+      if (!s || s.sid !== sid || s.code || !/^[A-Za-z0-9_-]{16,64}$/.test(f.nonce)) return;
+      if (await E2E.commit(f.nonce) !== s.commit) {
+        // The reveal doesn't match what was promised: someone changed it on the way.
+        this.tampered = true; this.setStatus('unverified'); return;
+      }
+      const code = await E2E.sasCode(this.hub.key.publicKey, this.keyFor, s.nonce, f.nonce);
+      if (this.sas !== s || gen !== this.gen) return;
+      s.code = code; this.code = code;
+      // The phone shows its own code; the computer's copy is only a cross-check.
+      this.mismatch = typeof f.code === 'string' && normCode(f.code) !== normCode(code);
+      this.setStatus('pending');
+    }
+  }
+
+  /** The user tapped "the codes match": only now may this computer's key be pinned. */
+  confirmCode() {
+    if (this.status !== 'pending' || !this.code || this.mismatch || !this.keyFor) return;
+    setMapKey('cr.relaySeen', this.deviceId, this.keyFor);
+    if (this.approvedWaiting) {
+      setMapKey('cr.relayPins', this.deviceId, this.keyFor);
+      this.approvedWaiting = false; this.tries = 0;
+      this.setStatus('approved');
+    } else this.hub.changed();
+  }
+  get confirmed() { return !!this.keyFor && relaySeen()[this.deviceId] === this.keyFor; }
+
+  onData(m) {
+    if (!m || typeof m !== 'object' || typeof m.e !== 'string') return;
+    if (m.e === 'res') {
+      const d = m.d && typeof m.d === 'object' ? m.d : {};
+      const p = this.pending.get(d.id);
+      if (p) { this.pending.delete(d.id); clearTimeout(p.t); p.resolve(d); }
+      return;
+    }
+    if (!this.on || this.status !== 'approved' || INTERNAL_HANDLERS.has(m.e)) return;
+    // A new bridge client: tell it which session this phone is looking at (LiveSocket does this in its URL).
+    if (m.e === 'hello' && this.on.watchSid) { const w = this.on.watchSid(); if (w) this.watch(w); }
+    const fn = Object.prototype.hasOwnProperty.call(this.on, m.e) ? this.on[m.e] : null;
+    if (typeof fn === 'function') { try { fn(m.d); } catch (e) { console.error(e); } }
+  }
+}
+
+/** One WebSocket to the relay for the whole account; one RelayChannel per computer. */
+class RelayHub {
+  constructor() {
+    this.state = loadRelayState(); this.key = null;
+    this.ws = null; this.conn = 'off'; this.closed = true; this.delay = 1000;
+    this.channels = new Map();
+  }
+  get signedIn() { return !!this.state; }
+  channel(id) { let c = this.channels.get(id); if (!c) { c = new RelayChannel(this, id); this.channels.set(id, c); } return c; }
+  attach(h, on) { const c = this.channel(h.relay.deviceId); c.name = h.name; c.attach(on); return c; }
+
+  async start() {
+    if (!this.state || !this.closed) return;
+    this.key = await PhoneKey.load();
+    if (!this.state) return;
+    if (!this.key) {
+      await relaySignOut({ msg: "This phone's sign-in key wasn't saved (app storage was cleared or isn't available). Sign in with GitHub again." });
+      return;
+    }
+    this.closed = false;
+    // One tab per browser talks to the relay. Tabs share this phone's device id and key, and the
+    // computer keeps one session per phone, so a second tab's hello would silently cut off the
+    // first. Other tabs wait for the lock and show that Tetherline is open elsewhere.
+    if (navigator.locks && navigator.locks.request) {
+      const run = (this.lockRun || 0) + 1;
+      this.lockRun = run;
+      this.conn = 'elsewhere'; this.changed();
+      navigator.locks.request('tetherline-relay', () => {
+        if (this.closed || this.lockRun !== run) return undefined;   // signed out while waiting: let go at once
+        return new Promise(release => { this.releaseLock = release; this.connect(); });
+      }).catch(e => { console.error(e); if (!this.closed && this.lockRun === run && !this.ws) this.connect(); });
+      return;
+    }
+    this.connect();
+  }
+  stop() {
+    this.closed = true; clearTimeout(this.retryT); clearInterval(this.pingT);
+    this.lockRun = (this.lockRun || 0) + 1;
+    if (this.releaseLock) { this.releaseLock(); this.releaseLock = null; }
+    const ws = this.ws; this.ws = null; this.conn = 'off';
+    try { ws && ws.close(1000); } catch { /* ignore */ }
+    for (const c of this.channels.values()) c.setOffline();
+  }
+
+  connect() {
+    if (this.closed || !this.state) return;
+    clearTimeout(this.retryT);
+    this.conn = 'connecting'; this.changed();
+    let ws;
+    // The token rides in the subprotocol header, never in the URL.
+    try { ws = new WebSocket(this.state.url.replace(/^http/, 'ws') + '/ws', ['tetherline-relay', 'rt.' + this.state.token]); }
+    catch { this.conn = 'off'; this.retry(); return; }
+    this.ws = ws;
+    let opened = false;
+    ws.onopen = () => {
+      if (ws !== this.ws) return;
+      opened = true; this.delay = 1000; this.conn = 'open'; this.lastMsg = Date.now(); this.changed();
+      clearInterval(this.pingT);
+      this.pingT = setInterval(() => {
+        if (ws !== this.ws) return;
+        if (Date.now() - this.lastMsg > 60000) { try { ws.close(); } catch { /* ignore */ } return; }   // dead link
+        this.raw({ t: 'ping' });
+      }, 25000);
+      // Computers get a hello once the presence list (with their keys) arrives.
+    };
+    ws.onmessage = ev => {
+      if (ws !== this.ws) return;
+      this.lastMsg = Date.now();
+      if (typeof ev.data !== 'string' || ev.data.length > MAX_RELAY_FRAME) return;
+      let m; try { m = JSON.parse(ev.data); } catch { return; }
+      if (m && typeof m === 'object') this.onFrame(m);
+    };
+    ws.onclose = ev => {
+      if (ws !== this.ws) return;
+      this.ws = null; clearInterval(this.pingT); this.conn = 'off';
+      for (const c of this.channels.values()) c.setOffline();
+      this.changed();
+      if (this.closed) return;
+      if (ev.code === 4001) { relaySignOut({ msg: 'This phone was removed from your Tetherline account. Sign in again to reconnect.' }); return; }
+      // A 401 handshake shows up as a close before open: confirm over HTTP.
+      if (!opened) this.checkAuth();
+      this.retry(ev.code === 4008);
+    };
+    ws.onerror = () => { /* close follows */ };
+  }
+  retry(slow) {
+    if (this.closed) return;
+    clearTimeout(this.retryT);
+    const d = slow ? Math.max(this.delay, 15000) : this.delay;
+    this.retryT = setTimeout(() => this.connect(), d + Math.random() * 500);
+    this.delay = Math.min(this.delay * 2, 30000);
+  }
+  async checkAuth() {
+    if (Date.now() - (this.lastCheck || 0) < 30000 || !this.state) return;
+    this.lastCheck = Date.now();
+    const st = this.state;
+    try {
+      const r = await fetch(st.url + '/api/me', { headers: { Authorization: 'Bearer ' + st.token }, cache: 'no-store', credentials: 'omit' });
+      if (r.status === 401 && this.state === st) relaySignOut({ msg: 'Your Tetherline sign-in ended. Sign in with GitHub again.' });
+    } catch { /* offline: keep retrying */ }
+  }
+  raw(obj) { if (this.ws && this.ws.readyState === 1) { this.ws.send(JSON.stringify(obj)); return true; } return false; }
+
+  onFrame(m) {
+    if (m.t === 'presence' && Array.isArray(m.devices)) this.onPresence(m.devices);
+    else if (m.t === 'msg' && typeof m.from === 'string' && typeof m.data === 'string') { const c = this.channels.get(m.from); if (c) c.recv(m.data); }
+    else if (m.t === 'offline' && typeof m.to === 'string') { const c = this.channels.get(m.to); if (c) c.setOffline(); }
+  }
+
+  onPresence(list) {
+    if (!this.state || !this.key) return;
+    const me = list.find(d => d && d.id === this.state.deviceId);
+    if (me && me.publicKey !== this.key.publicKey) { relaySignOut({ msg: "The relay has a different key for this phone. You've been signed out to be safe." }); return; }
+    const comps = list.filter(d => d && d.kind === 'computer' && DEV_ID_RE.test(String(d.id)) && PUBKEY_RE.test(String(d.publicKey))).slice(0, 50);
+    const ids = new Set(comps.map(d => d.id));
+    let changed = false;
+    // Computers missing from the list: drop their cards and channels, but keep their pins. The
+    // relay writes this list, so a computer left out once and then listed again with another key
+    // must hit the pin ("key changed"), not be trusted afresh. Pins go only when you sign out.
+    for (const h of HOSTS.filter(x => x.relay && !ids.has(x.relay.deviceId))) {
+      const id = h.relay.deviceId;
+      const c = this.channels.get(id); if (c) { c.setOffline(); this.channels.delete(id); }
+      removeHost(h.id);
+    }
+    for (const d of comps) {
+      const name = cleanName(d.name) || 'Computer';
+      let h = hostById('r:' + d.id);
+      if (!h) { h = { id: 'r:' + d.id, name, relay: { deviceId: d.id } }; HOSTS.push(h); changed = true; }
+      else if (h.name !== name) { h.name = name; changed = true; }
+      if (!(RT.get(h.id) || {}).es) connectHost(h);
+      const c = this.channel(d.id); c.name = name;
+      c.update({ publicKey: d.publicKey, online: !!d.online });
+    }
+    if (changed) saveHosts();
+    this.changed();
+  }
+
+  /** Repaint whatever shows relay state (coalesced: presence can touch many computers at once). */
+  changed() {
+    if (this.paint) return;
+    this.paint = requestAnimationFrame(() => {
+      this.paint = null;
+      renderConn();
+      if (S.view === 'home') renderHome();
+      if (S.view === 'setup') renderSetup(true);
+    });
+  }
+}
+Relay = new RelayHub();
+// Relay computers left over from a sign-in that is gone.
+if (!Relay.signedIn && HOSTS.some(h => h.relay)) { HOSTS = HOSTS.filter(h => !h.relay); saveHosts(); }
+
+/** Why a relay computer can't take a request right now, in words the user can act on. */
+function relayBlocked(h, c) {
+  if (!Relay || !Relay.signedIn) return `Sign in with GitHub to reach ${h.name}`;
+  if (Relay.conn === 'elsewhere') return 'Tetherline is open in another tab. Close it to use this one.';
+  if (Relay.conn !== 'open') return "Can't reach the Tetherline relay. Check your internet connection.";
+  switch (c && c.status) {
+    case 'pending': return c.code ? `Approve this phone on ${h.name} first (code ${c.code})` : `Approve this phone on ${h.name} first`;
+    case 'connecting': return `Still connecting to ${h.name}…`;
+    case 'denied': return `${h.name} denied this phone`;
+    case 'busy': return `Too many requests waiting on ${h.name}, try again shortly`;
+    case 'key-changed': return `${h.name}'s security key changed, so Tetherline won't talk to it`;
+    case 'unverified': return `${h.name} couldn't be verified, so Tetherline won't talk to it`;
+    default: return `${h.name} is offline`;
+  }
+}
+
+/** Starts GitHub sign-in on the relay. The code comes back in the URL fragment of the return address. */
+function relaySignIn() {
+  const url = relayUrl();
+  if (!url || !canRelaySignIn()) { toast('GitHub sign-in needs a relay server and a secure (https) page.', 'error'); return; }
+  // PKCE: the relay binds the sign-in code to S256(verifier), and only this app instance knows the
+  // verifier, so a code intercepted on the way back (another app claiming tetherline://) is useless.
+  const verifier = E2E.randomId(32);
+  const go = challenge => {
+    // Remember that this app started a sign-in, so a crafted link can't sign it into someone else's account.
+    store.set('cr.relayPending', JSON.stringify({ url, at: Date.now(), v: verifier }));
+    const ret = NATIVE ? 'tetherline://auth' : location.origin + location.pathname;
+    const target = url + '/auth/github?return=' + encodeURIComponent(ret) + '&challenge=' + challenge;
+    if (NATIVE) { NATIVE.openExternal(target); toast('Continue in your browser, then come back here'); }
+    else location.assign(target);
+  };
+  crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))
+    .then(h => go(E2E.b64u.enc(h)))
+    .catch(() => toast("This browser can't start a secure sign-in here.", 'error'));
+}
+window.onNativeAuth = fragment => completeRelayLogin(String(fragment || ''));
+
+/** Back from GitHub: make this phone's key pair and exchange the one-time code for a device token. */
+async function completeRelayLogin(raw) {
+  const fail = msg => {
+    if (!hasAny()) { show('setup'); $('#gh-err').textContent = msg; } else toast(msg, 'error');
+    return false;
+  };
+  const code = fragParam(raw, 'relay_login'), relay = normalizeRelayUrl(fragParam(raw, 'relay'));
+  let pend = null; try { pend = JSON.parse(store.get('cr.relayPending') || 'null'); } catch { /* none */ }
+  store.del('cr.relayPending');
+  if (!code || !LOGIN_CODE_RE.test(code) || !relay) return fail('That sign-in link is broken. Try signing in again.');
+  if (!pend || pend.url !== relay || !(Date.now() - pend.at < 15 * 60 * 1000) || typeof pend.v !== 'string' || !/^[A-Za-z0-9_-]{43,128}$/.test(pend.v)) return fail("That sign-in wasn't started from this app, so it was ignored. Tap Sign in with GitHub to try again.");
+  if (!E2E || !E2E.available()) return fail('This browser has no WebCrypto here, so it cannot encrypt. Use the https web app or the Android app.');
+  try {
+    if (Relay.signedIn) await relaySignOut({ quiet: true });
+    const { kp, persisted } = await PhoneKey.create();
+    let r;
+    try {
+      r = await fetch(relay + '/api/login', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store', credentials: 'omit',
+        body: JSON.stringify({ code, name: deviceName(), publicKey: kp.publicKey, verifier: pend.v }),
+      });
+    } catch { throw new Error("Can't reach the Tetherline relay. Check your internet connection and try again."); }
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(typeof j.error === 'string' ? j.error.slice(0, 200) : 'Sign-in failed. Try again.');
+    const m = RELAY_TOKEN_RE.exec(String(j.token || ''));
+    if (!m || !j.device || j.device.id !== m[1] || (j.device.publicKey && j.device.publicKey !== kp.publicKey)) throw new Error('The relay sent an unexpected answer. Sign-in cancelled.');
+    Relay.state = { url: relay, token: j.token, deviceId: m[1], account: cleanAccount(j.account) };
+    store.set('cr.relay', JSON.stringify(Relay.state));
+    store.del('cr.relayPins'); store.del('cr.relaySeen');   // a new identity: every computer approves it again
+    saveHosts();
+    await Relay.start();
+    const who = Relay.state && Relay.state.account.login ? ' as @' + Relay.state.account.login : '';
+    toast(`Signed in${who}` + (persisted ? '' : ". This app can't store keys, so you'll sign in again after it restarts."));
+    S.addMode = false; S.showPairForm = false;
+    show('home');
+    return true;
+  } catch (e) {
+    if (!Relay.signedIn) await PhoneKey.clear();
+    fail(e.message);
+    return false;
+  }
+}
+
+/** Signs out of the relay: forget the token, key, pins and relay computers. `remote` also removes the device there. */
+async function relaySignOut({ remote = true, msg = '', quiet = false } = {}) {
+  const st = Relay.state;
+  Relay.stop();
+  Relay.state = null;
+  store.del('cr.relay'); store.del('cr.relayPins'); store.del('cr.relaySeen');
+  if (remote && st) {
+    try { await fetch(st.url + '/api/devices/self', { method: 'DELETE', headers: { Authorization: 'Bearer ' + st.token }, cache: 'no-store', credentials: 'omit' }); }
+    catch { /* offline: the token is gone from this phone anyway */ }
+  }
+  await PhoneKey.clear();
+  for (const h of HOSTS.filter(x => x.relay)) { const r = RT.get(h.id); if (r && r.es) r.es.close(); RT.delete(h.id); }
+  Relay.channels.clear();
+  HOSTS = HOSTS.filter(h => !h.relay);
+  saveHosts();
+  if (quiet) return;
+  if (msg) toast(msg, 'error');
+  if (!HOSTS.length) show('setup');
+  else if (S.view !== 'session' || !hostById(S.hostId)) show('home');
+}
+
 function connectHost(h) {
   const r = rt(h.id);
   if (r.es) r.es.close();
   r.watching = undefined;
   const mine = d => S.hostId === h.id && d.sessionId === S.sid;
-  r.es = new LiveSocket(h, {
+  const on = {
     watchQuery: () => (S.hostId === h.id && S.sid ? '?watch=' + encodeURIComponent(S.sid) : ''),
+    watchSid: () => (S.hostId === h.id ? S.sid : null),
     open: () => { r.connected = true; renderConn(); },
-    error: () => { r.connected = false; renderConn(); if (S.view === 'home') renderHome(); },
+    error: () => {
+      r.connected = false;
+      // A relay computer that is now refused (key changed, denied…): drop its stale sessions too.
+      if (h.relay) { const c = Relay.channels.get(h.relay.deviceId); if (c && c.status !== 'offline' && c.status !== 'connecting') { r.state = null; r.recent = []; } }
+      renderConn(); if (S.view === 'home') renderHome();
+    },
     checkAuth: () => { fetch(h.base + '/api/me', { headers: { Authorization: 'Bearer ' + h.token } }).then(x => { if (x.status === 401) removeHost(h.id, true); }).catch(() => {}); },
     unauthorized: () => removeHost(h.id, true),
     hello: d => {
+      d = d || {};
       r.clientId = d.clientId; r.transport = d.transport;
       r.watching = S.hostId === h.id ? S.sid : null;
-      if (d.host && d.host !== h.name) { h.name = d.host; saveHosts(); }
+      // Relay computers keep the name their owner signed in with (the relay's device list).
+      if (!h.relay && typeof d.host === 'string' && d.host && d.host !== h.name) { h.name = cleanName(d.host) || h.name; saveHosts(); }
+      if (h.relay) hostApi(h, 'GET', '/api/recent').then(x => { r.recent = (x && x.sessions) || []; if (S.view === 'home') renderHome(); }).catch(() => {});
       if (S.hostId === h.id && S.sid) openSession(h.id, S.sid, true);   // catch up on anything missed while offline
     },
     state: d => { r.state = d; onState(h.id); },
@@ -337,7 +980,9 @@ function connectHost(h) {
     toast: d => toast(HOSTS.length > 1 ? `${h.name}: ${d.text}` : d.text, d.level),
     redirect: d => { if (S.hostId === h.id && S.sid === d.from) openSession(h.id, d.to, true); },
     started: d => { if (S.awaiting && S.awaiting.hostId === h.id && S.awaiting.key === d.key) { S.awaiting = null; openSession(h.id, d.sessionId); } },
-  });
+  };
+  r.connected = false;
+  r.es = h.relay ? Relay.attach(h, on) : new LiveSocket(h, on);
 }
 
 function watchSession() {
@@ -346,16 +991,27 @@ function watchSession() {
     if (!r || !r.clientId) continue;
     const want = S.hostId === h.id ? S.sid : null;
     if (r.watching === want) continue;
-    r.watching = want;
-    if (r.es && r.es.ready) r.es.watch(want);
-    else hostApi(h, 'POST', '/api/watch', { clientId: r.clientId, sessionId: want }).catch(() => { r.watching = undefined; });
+    if (r.es && r.es.ready) { r.watching = want; r.es.watch(want); }
+    else if (!h.relay) { r.watching = want; hostApi(h, 'POST', '/api/watch', { clientId: r.clientId, sessionId: want }).catch(() => { r.watching = undefined; }); }
+    // Relay: not connected right now; the next bridge hello re-sends the watch.
   }
 }
 
+/** Short status of one computer for headers and lists. */
+function hostStatus(h) {
+  const r = RT.get(h.id) || {};
+  if (r.connected) return 'Online';
+  if (h.relay) { const c = Relay.channels.get(h.relay.deviceId); return RELAY_STATUS[(c && c.status) || 'offline']; }
+  return 'Offline';
+}
 function renderConn() {
   const on = HOSTS.filter(h => (RT.get(h.id) || {}).connected);
   $('#conn').classList.toggle('on', on.length > 0 && on.length === HOSTS.length);
-  $('#host').textContent = HOSTS.length === 1 ? (on.length ? HOSTS[0].name : 'reconnecting…') : `${on.length} of ${HOSTS.length} computers online`;
+  let text;
+  if (!HOSTS.length) text = Relay.signedIn ? (Relay.conn === 'open' ? 'No computers yet' : 'connecting…') : '';
+  else if (HOSTS.length === 1) text = on.length ? HOSTS[0].name : HOSTS[0].relay ? `${HOSTS[0].name} · ${hostStatus(HOSTS[0]).toLowerCase()}` : 'reconnecting…';
+  else text = `${on.length} of ${HOSTS.length} computers online`;
+  $('#host').textContent = text;
 }
 
 function onState(hostId) {
@@ -386,7 +1042,7 @@ function allPending() { return HOSTS.flatMap(h => ((RT.get(h.id) || {}).state ||
 function hostName(id) {
   const h = hostById(id); if (!h) return '';
   // Two computers with the same name: tell them apart by address.
-  if (HOSTS.some(o => o !== h && o.name === h.name)) return `${h.name} (${(h.base || location.host).replace(/^https?:\/\//, '')})`;
+  if (HOSTS.some(o => o !== h && o.name === h.name)) return `${h.name} (${h.relay ? 'via relay' : (h.base || location.host).replace(/^https?:\/\//, '')})`;
   return h.name;
 }
 const multi = () => HOSTS.length > 1;
@@ -417,9 +1073,12 @@ function renderHome() {
   const sessions = states.flatMap(({ h, r }) => (r.state ? r.state.sessions : []).filter(s => s.live && s.state !== 'ended').map(s => ({ ...s, hostId: h.id })))
     .sort((a, b) => rank(a) - rank(b) || b.lastEvent - a.lastEvent);
   for (const s of sessions) live.appendChild(sessionRow(s));
-  const offline = states.filter(x => !x.r.connected).map(x => x.h.name);
+  renderRelayCards();
+  // Relay computers explain themselves in their own cards above.
+  const lan = states.filter(x => !x.h.relay);
+  const offline = lan.filter(x => !x.r.connected).map(x => x.h.name);
   $('#live-empty').hidden = !!sessions.length;
-  $('#live-empty').textContent = offline.length === HOSTS.length && HOSTS.length ? `Can't reach ${offline.join(', ')}. Is VS Code running?` : 'No active sessions. Start one below, or open Claude in VS Code.';
+  $('#live-empty').textContent = offline.length && offline.length === states.length ? `Can't reach ${offline.join(', ')}. Is VS Code running?` : 'No active sessions. Start one below, or open Claude in VS Code.';
 
   const rec = $('#recent'); rec.innerHTML = '';
   const ids = new Set(sessions.map(s => s.hostId + s.id));
@@ -428,6 +1087,89 @@ function renderHome() {
   for (const x of recent) rec.appendChild(sessionRow(x));
 }
 function visibleHosts() { const f = store.get('cr.hostFilter'); return f && hostById(f) ? HOSTS.filter(h => h.id === f) : HOSTS; }
+
+/** Home cards for relay computers that aren't usable yet: offline, waiting for approval (with the safety code), refused. */
+function renderRelayCards() {
+  const box = $('#relay-cards'); box.innerHTML = '';
+  if (!Relay.signedIn) { $('#relay-sec').hidden = true; return; }
+  const login = Relay.state.account.login;
+  if (Relay.conn === 'elsewhere') {
+    box.appendChild(relayNote('globe', 'Open in another tab', 'Tetherline is already connected in another tab of this browser. Close that tab to use this one.'));
+  } else if (Relay.conn !== 'open') {
+    box.appendChild(relayNote('globe', 'Connecting to the relay…', "Your computers appear here once the phone is online."));
+  } else if (!HOSTS.some(h => h.relay)) {
+    box.appendChild(relayNote('computer', 'No computers yet', `In VS Code, open Tetherline and sign in with GitHub${login ? ' as @' + login : ''}. Your computers show up here.`));
+  } else {
+    const vis = new Set(visibleHosts().map(h => h.id));
+    for (const h of HOSTS) {
+      if (!h.relay || !vis.has(h.id)) continue;
+      const c = Relay.channels.get(h.relay.deviceId);
+      if (!c || c.status !== 'approved') box.appendChild(relayCard(h, c));
+    }
+  }
+  $('#relay-sec').hidden = !box.children.length;
+}
+function relayNote(ico, title, text) {
+  const n = document.createElement('div'); n.className = 'card relay-card note-card';
+  n.innerHTML = `<div class="ch"><span class="rc-ico">${icon(ico)}</span><b></b></div><p class="rc-sub"></p>`;
+  n.querySelector('b').textContent = title; n.querySelector('.rc-sub').textContent = text;
+  return n;
+}
+function relayCard(h, c) {
+  const st = (c && c.status) || 'offline';
+  const card = document.createElement('div');
+  card.className = 'card relay-card ' + st;
+  const bad = st === 'key-changed' || st === 'unverified' || st === 'denied';
+  // Pending: the title already says it all, and the code needs the room.
+  card.innerHTML = `<div class="ch"><span class="rc-ico">${icon(bad ? 'alert' : st === 'pending' ? 'shield' : 'computer')}</span><b></b>${st === 'pending' ? '' : `<span class="rbadge ${bad ? 'bad' : ''}"></span>`}</div><p class="rc-sub"></p>`;
+  const title = card.querySelector('b'), sub = card.querySelector('.rc-sub');
+  if (card.querySelector('.rbadge')) card.querySelector('.rbadge').textContent = RELAY_STATUS[st];
+  const again = label => {
+    const b = document.createElement('button'); b.className = 'btn soft'; b.textContent = label;
+    b.onclick = () => { if (c) { c.tries = 0; c.start(); } };
+    const a = document.createElement('div'); a.className = 'actions'; a.appendChild(b); card.appendChild(a);
+  };
+  if (st === 'pending') {
+    title.textContent = `Approve on ${h.name}`;
+    const code = document.createElement('div'); code.className = 'safety'; code.setAttribute('aria-label', 'Safety code'); code.textContent = c.code || '…';
+    card.insertBefore(code, sub);
+    if (!c.code) sub.textContent = 'Getting the safety code…';
+    else if (c.confirmed) sub.textContent = `Confirmed. Now click Allow in VS Code on ${h.name}.`;
+    else sub.textContent = `VS Code on ${h.name} asks whether to allow this phone. Check that it shows this same code, then confirm here and click Allow there.${c.approvedWaiting ? ` ${h.name} already allowed this phone.` : ''}`;
+    if (c.mismatch) { const w = document.createElement('p'); w.className = 'warnline'; w.textContent = `${h.name} reported a different code. Don't approve: someone may be in the middle.`; card.appendChild(w); }
+    if (c.code && !c.mismatch && !c.confirmed) {
+      // Pinning a new computer key needs this explicit tap: a code that only flashed by proves nothing.
+      const ok = document.createElement('button'); ok.className = 'btn primary'; ok.textContent = `The code on ${h.name} matches`;
+      ok.onclick = () => c.confirmCode();
+      const a = document.createElement('div'); a.className = 'actions'; a.appendChild(ok); card.appendChild(a);
+    }
+    again('Ask again');
+  } else if (st === 'connecting') {
+    title.textContent = `Connecting to ${h.name}…`;
+    sub.textContent = 'Setting up an end-to-end encrypted link.';
+  } else if (st === 'denied') {
+    title.textContent = `${h.name} denied this phone`;
+    sub.textContent = 'If that was a mistake, ask again and click Allow in VS Code.';
+    again('Ask again');
+  } else if (st === 'busy') {
+    title.textContent = `${h.name} is busy`;
+    sub.textContent = `Too many requests are waiting on ${h.name}. Tetherline asks again in a minute.`;
+    again('Ask again');
+  } else if (st === 'key-changed') {
+    title.textContent = `${h.name}'s security key changed`;
+    sub.textContent = "Tetherline stopped talking to it, because this could mean someone is intercepting. If you reinstalled VS Code or Tetherline on it, sign out on this phone and sign in again to trust its new key.";
+  } else if (st === 'unverified') {
+    title.textContent = `${h.name} wasn't verified`;
+    sub.textContent = c && c.tampered
+      ? `The safety code exchange with ${h.name} was tampered with on the way, so Tetherline won't connect. Someone may be in the middle. Ask again, and don't approve if the codes differ.`
+      : `It says it already trusts this phone, but you never confirmed a safety code for it on this phone, so Tetherline won't connect. In VS Code, revoke this phone, then ask again and compare the codes.`;
+    again('Ask again');
+  } else {
+    title.textContent = `${h.name} is offline`;
+    sub.textContent = 'Open VS Code on it, signed in to Tetherline with GitHub.';
+  }
+  return card;
+}
 function renderCompChip() {
   const f = store.get('cr.hostFilter'); const h = f && hostById(f);
   $('#comp-name').textContent = h ? h.name : HOSTS.length === 1 ? HOSTS[0].name : 'All computers';
@@ -442,7 +1184,7 @@ function openComputerPicker() {
     for (const h of HOSTS) {
       const rt0 = RT.get(h.id) || {};
       const n = rt0.state ? rt0.state.sessions.filter(x => x.live).length : 0;
-      const r = item('computer', h.name, `${rt0.connected ? 'Online' : 'Offline'} · ${n} active session${n === 1 ? '' : 's'}`, () => { store.set('cr.hostFilter', h.id); closeSheet(); renderHome(); });
+      const r = item('computer', h.name, `${hostStatus(h)} · ${n} active session${n === 1 ? '' : 's'}`, () => { store.set('cr.hostFilter', h.id); closeSheet(); renderHome(); });
       r.classList.toggle('sel', f === h.id);
       r.querySelector('.ico').insertAdjacentHTML('beforeend', `<i class="cdot ${rt0.connected ? 'on' : ''}"></i>`);
     }
@@ -659,11 +1401,23 @@ function imageEl(ref, cls) {
   const h = hostById(S.hostId);
   const key = S.hostId + ':' + ref;
   const show = url => { img.src = url; img.onclick = () => viewImage(url); };
+  const missing = () => img.replaceWith(Object.assign(document.createElement('div'), { className: 'img-missing', textContent: 'Image unavailable' }));
   if (imgCache.has(key)) show(imgCache.get(key));
-  else if (h) fetch(h.base + '/api/media/' + ref, { headers: { Authorization: 'Bearer ' + h.token } })
+  else if (h && h.relay) {
+    // Over the relay the bytes come back inside the encrypted channel as base64.
+    const c = Relay.channels.get(h.relay.deviceId);
+    (c && c.ready && /^[\w-]{1,128}$/.test(String(ref)) ? c.media(String(ref)) : Promise.reject(new Error('offline')))
+      .then(res => {
+        const b = res && res.status === 200 && res.body;
+        if (!b || !MEDIA_TYPES.has(b.type) || typeof b.data !== 'string') throw new Error('expired');
+        const u = URL.createObjectURL(new Blob([E2E.b64u.dec(b.data)], { type: b.type }));
+        imgCache.set(key, u); show(u);
+      })
+      .catch(missing);
+  } else if (h) fetch(h.base + '/api/media/' + ref, { headers: { Authorization: 'Bearer ' + h.token } })
     .then(r => r.ok ? r.blob() : Promise.reject(new Error('expired')))
     .then(b => { const u = URL.createObjectURL(b); imgCache.set(key, u); show(u); })
-    .catch(() => { img.replaceWith(Object.assign(document.createElement('div'), { className: 'img-missing', textContent: 'Image unavailable' })); });
+    .catch(missing);
   return img;
 }
 function viewImage(url) {
@@ -1385,7 +2139,8 @@ function fmtTok(n) { n = n || 0; return n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : 
 
 async function openSettings() {
   openSheet(b => {
-    const item = sheetList(b, 'Settings', HOSTS.length === 1 ? `Connected to ${HOSTS[0].name}` : `${HOSTS.length} computers`);
+    const one = HOSTS.length === 1 && HOSTS[0];
+    const item = sheetList(b, 'Settings', one ? ((RT.get(one.id) || {}).connected ? `Connected to ${one.name}` : `${one.name} · ${hostStatus(one).toLowerCase()}`) : HOSTS.length ? `${HOSTS.length} computers` : Relay.signedIn ? 'No computers yet' : '');
     const theme = store.get('cr.theme') || 'dark';
     item('theme', 'Appearance', { dark: 'Dark', light: 'Light', system: 'Match phone' }[theme], () => {
       const next = { dark: 'light', light: 'system', system: 'dark' }[theme];
@@ -1393,6 +2148,8 @@ async function openSettings() {
     });
     const notifyOn = store.get('cr.notifyDone') !== '0';
     item(notifyOn ? 'bell' : 'bellOff', 'Notify when Claude finishes', notifyOn ? 'On' : 'Off', () => { store.set('cr.notifyDone', notifyOn ? '0' : '1'); openSettings(); });
+
+    renderAccountSection(b);
 
     const h4 = document.createElement('h4'); h4.textContent = 'Computers'; b.appendChild(h4);
     const list = document.createElement('div'); list.className = 'opt-list'; b.appendChild(list);
@@ -1402,18 +2159,90 @@ async function openSettings() {
       row.innerHTML = `<span class="ico"></span><div class="main"><b></b><small></small></div><span class="check" style="visibility:visible">›</span>`;
       row.querySelector('.ico').innerHTML = icon('computer') + `<i class="cdot ${r.connected ? 'on' : ''}"></i>`;
       row.querySelector('b').textContent = h.name;
-      row.querySelector('small').textContent = `${h.base || location.host}${r.connected ? '' : ' · offline'}`;
+      row.querySelector('small').textContent = h.relay ? `Through the relay · ${hostStatus(h).toLowerCase()}` : `${h.base || location.host}${r.connected ? '' : ' · offline'}`;
       row.onclick = () => openComputer(h);
       list.appendChild(row);
     }
     const add = document.createElement('div'); add.className = 'opt-row';
-    add.innerHTML = `<span class="ico">${icon('plus')}</span><div class="main"><b>Add a computer</b><small>Pair another machine running Tetherline</small></div>`;
+    add.innerHTML = `<span class="ico">${icon('plus')}</span><div class="main"><b>Add a computer</b><small>Sign in with GitHub, or pair one on the same network</small></div>`;
     add.onclick = () => { closeSheet(); S.addMode = true; show('setup'); };
     list.appendChild(add);
   });
 }
 
+/** Settings: the GitHub account this phone is signed in with, and which relay it uses. */
+function renderAccountSection(b) {
+  // Pages without WebCrypto (plain http on the LAN) can't use the relay at all.
+  if (!Relay.signedIn && !(E2E && E2E.available())) return;
+  const h4 = document.createElement('h4'); h4.textContent = 'Account'; b.appendChild(h4);
+  const list = document.createElement('div'); list.className = 'opt-list'; b.appendChild(list);
+  const row = (ico, label, small, fn, cls = '') => {
+    const r = document.createElement('div'); r.className = 'opt-row ' + cls;
+    r.innerHTML = `<span class="ico"></span><div class="main"><b></b><small></small></div>`;
+    if (ico) r.querySelector('.ico').innerHTML = icon(ico);
+    r.querySelector('b').textContent = label; r.querySelector('small').textContent = small || '';
+    if (fn) r.onclick = fn; else r.classList.add('static');
+    list.appendChild(r); return r;
+  };
+  if (Relay.signedIn) {
+    const a = Relay.state.account;
+    const r = row(null, a.name || (a.login ? '@' + a.login : 'Signed in'), `${a.login ? '@' + a.login + ' · ' : ''}signed in with GitHub`);
+    const ico = r.querySelector('.ico'); ico.classList.add('avatar');
+    const initials = () => { ico.textContent = (a.name || a.login || '?').replace(/[^\p{L}\p{N}]/gu, '').slice(0, 2).toUpperCase() || '?'; };
+    if (a.avatar) {
+      const img = document.createElement('img');
+      img.alt = ''; img.referrerPolicy = 'no-referrer'; img.decoding = 'async';
+      img.onerror = () => { img.remove(); initials(); };   // offline or blocked by the page's CSP
+      img.src = a.avatar;                                    // validated: https://avatars.githubusercontent.com only
+      ico.appendChild(img);
+    } else initials();
+    row('logout', 'Sign out', 'Removes this phone from your account and forgets its keys', async () => {
+      if (!confirm('Sign out of GitHub on this phone? Each computer will ask you to approve it again next time.')) return;
+      closeSheet();
+      await relaySignOut();
+      toast('Signed out');
+    }, 'danger');
+  } else if (canRelaySignIn()) {
+    row('github', 'Sign in with GitHub', 'Reach your computers from anywhere, end-to-end encrypted', () => { closeSheet(); relaySignIn(); });
+  }
+  const cur = Relay.signedIn ? Relay.state.url : relayUrl();
+  row('globe', 'Relay server', cur ? cur.replace(/^https:\/\//, '') : 'Not set', openRelaySheet);
+}
+
+function openRelaySheet() {
+  openSheet(b => {
+    b.innerHTML = `<h2>Relay server</h2><p class="sub">The server that forwards encrypted messages between this phone and your computers. It can't read them.</p>
+      <label class="field"><span>Relay address</span><input id="relay-url" class="relay-url" type="url" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="300" placeholder="https://relay.example.com"></label>
+      <p class="err" id="relay-err"></p>
+      <div class="actions"><button class="btn soft" id="relay-reset">Use default</button><button class="btn primary" id="relay-save">Save</button></div>`;
+    const inp = b.querySelector('#relay-url'), err = b.querySelector('#relay-err');
+    inp.value = Relay.signedIn ? Relay.state.url : (relayUrl() || '');
+    b.querySelector('#relay-reset').hidden = !RELAY_DEFAULT || !store.get('cr.relayCustom');
+    const apply = async value => {
+      const cur = Relay.signedIn ? Relay.state.url : relayUrl();
+      if (value === cur) { closeSheet(); return; }
+      if (Relay.signedIn) {
+        if (!confirm('Changing the relay signs this phone out. Continue?')) return;
+        await relaySignOut({ quiet: true });
+      }
+      if (value && value !== RELAY_DEFAULT) store.set('cr.relayCustom', value); else store.del('cr.relayCustom');
+      closeSheet();
+      toast(value ? 'Relay saved' : 'Relay cleared');
+      if (!hasAny()) show('setup'); else if (S.view === 'home') renderHome();
+    };
+    b.querySelector('#relay-save').onclick = () => {
+      const raw = inp.value.trim();
+      const v = raw ? normalizeRelayUrl(raw) : null;
+      if (raw && !v) { err.textContent = 'Use an https:// address without anything after a ? or #.'; return; }
+      apply(v || RELAY_DEFAULT || null);
+    };
+    b.querySelector('#relay-reset').onclick = () => apply(RELAY_DEFAULT);
+    setTimeout(() => inp.focus(), 50);
+  });
+}
+
 async function openComputer(h) {
+  if (h.relay) return openRelayComputer(h);
   const r = rt(h.id);
   let devs = { devices: [], me: null };
   try { devs = await hostApi(h, 'GET', '/api/devices'); } catch { /* offline */ }
@@ -1443,6 +2272,40 @@ async function openComputer(h) {
       list.appendChild(row);
     }
     if (!devs.devices.length) { const e = document.createElement('div'); e.className = 'opt-row'; e.innerHTML = '<div class="main"><small>Not reachable right now</small></div>'; list.appendChild(e); }
+  });
+}
+
+/** A computer reached through the relay: its link status, safety code, and account-level removal. */
+function openRelayComputer(h) {
+  const r = rt(h.id);
+  const c = Relay.channels.get(h.relay.deviceId);
+  const status = (c && c.status) || 'offline';
+  openSheet(b => {
+    const st = r.state || {};
+    const item = sheetList(b, h.name, `Through the relay · ${RELAY_STATUS[status].toLowerCase()}`);
+    if (status === 'pending' && c.code) {
+      const code = document.createElement('div'); code.className = 'safety'; code.textContent = c.code;
+      b.querySelector('.sub').after(code);
+      item('shield', 'Approve this phone in VS Code', `Allow it on ${h.name} only if it shows the same code`);
+    } else if (status === 'approved') {
+      item('shield', 'End-to-end encrypted', 'This computer approved this phone; its key is pinned');
+    } else if (status !== 'offline' && status !== 'connecting') {
+      item('alert', RELAY_STATUS[status], relayBlocked(h, c));
+    }
+    if (status === 'approved' && st.hooks === 'current') {
+      item('away', 'Away mode for terminal sessions', st.away ? 'On: terminal sessions wait for your phone' : 'Off', async () => { try { await hostApi(h, 'POST', '/api/away', { on: !st.away }); closeSheet(); } catch (e) { toast(e.message, 'error'); } });
+    }
+    if (status !== 'key-changed') item('refresh', 'Reconnect', 'Start a fresh encrypted session', () => { connectHost(h); closeSheet(); });
+    item('trash', 'Remove from your account', 'Signs this computer out of the relay; it can sign in again in VS Code', async () => {
+      if (!confirm(`Remove ${h.name} from your Tetherline account? It will need to sign in again in VS Code.`)) return;
+      const s = Relay.state; if (!s) return;
+      try {
+        const res = await fetch(`${s.url}/api/devices/${encodeURIComponent(h.relay.deviceId)}`, { method: 'DELETE', headers: { Authorization: 'Bearer ' + s.token }, cache: 'no-store', credentials: 'omit' });
+        if (res.status === 401) { closeSheet(); relaySignOut({ remote: false, msg: 'Your Tetherline sign-in ended. Sign in with GitHub again.' }); return; }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        closeSheet(); toast(`Removed ${h.name}`);
+      } catch (e) { toast(`Couldn't remove ${h.name}: ${e.message}`, 'error'); }
+    }, 'danger');
   });
 }
 
@@ -1615,26 +2478,53 @@ function toast(text, level = 'info') {
 }
 
 // ================================================================== wiring
-function renderSetup() {
+/** `quiet`: a repaint from relay status changes; keep focus and any error text. */
+function renderSetup(quiet) {
+  const signedIn = Relay.signedIn;
+  const gh = !signedIn && canRelaySignIn();
+  $('#gh-wrap').hidden = !gh;
+  $('#gh-note').hidden = !signedIn;
+  if (signedIn) {
+    const login = Relay.state.account.login;
+    $('#gh-note').textContent = `Signed in${login ? ' as @' + login : ''}. To add a computer from anywhere, sign in to Tetherline in VS Code with the same GitHub account. Or pair one on this network:`;
+  }
+  // GitHub first when it's available; the code form is the secondary path.
+  const showForm = !gh || !!S.showPairForm;
+  $('#pair-form').hidden = !showForm;
+  $('#pair-toggle').hidden = showForm;
   const needAddr = S.addMode || !SAME_ORIGIN || (HOSTS.some(h => h.base === '') && S.addMode);
   $('#pair-addr').hidden = !needAddr;
-  $('#pair-cancel').hidden = !HOSTS.length;
+  $('#pair-cancel').hidden = !hasAny();
+  if (quiet) return;
   if (needAddr && !$('#pair-addr').value) $('#pair-addr').value = store.get('cr.lastAddr') || '';
-  $('#pair-err').textContent = '';
-  setTimeout(() => (needAddr && !$('#pair-addr').value ? $('#pair-addr') : $('#pair-code')).focus(), 50);
+  $('#pair-err').textContent = ''; $('#gh-err').textContent = '';
+  if (showForm) setTimeout(() => (needAddr && !$('#pair-addr').value ? $('#pair-addr') : $('#pair-code')).focus(), 50);
+}
+
+/** Keeps the code field as "XXXX-XXXX": Crockford characters only, uppercase, caret kept in place. */
+function formatCodeInput(el) {
+  const pos = el.selectionStart == null ? el.value.length : el.selectionStart;
+  const before = codeChars(el.value.slice(0, pos)).length;
+  const clean = codeChars(el.value).slice(0, 8);
+  const out = clean.length > 4 ? clean.slice(0, 4) + '-' + clean.slice(4) : clean;
+  if (out === el.value) return;
+  el.value = out;
+  const p = Math.min(before, clean.length);
+  const caret = p > 4 ? p + 1 : p;
+  try { el.setSelectionRange(caret, caret); } catch { /* not focused */ }
 }
 
 function init() {
   document.querySelectorAll('[data-icon]').forEach(el => { el.innerHTML = icon(el.dataset.icon) + el.innerHTML; });
   if (location.protocol === 'https:' && !SAME_ORIGIN) $('#pair-addr').placeholder = 'HTTPS address, e.g. https://pc.tailnet.ts.net';
   const code = $('#pair-code');
-  code.addEventListener('input', () => { const d = code.value.replace(/\D/g, '').slice(0, 6); code.value = d.length > 3 ? d.slice(0, 3) + ' ' + d.slice(3) : d; $('#pair-err').textContent = ''; });
+  code.addEventListener('input', () => { formatCodeInput(code); $('#pair-err').textContent = ''; });
   const doPair = async () => {
-    const d = code.value.replace(/\D/g, '');
+    const d = normCode(code.value);
     const useAddr = !$('#pair-addr').hidden;
     const base = useAddr ? normalizeBase($('#pair-addr').value) : '';
     if (useAddr && !base) { $('#pair-err').textContent = 'Enter the computer address shown in VS Code.'; return; }
-    if (d.length !== 6) { $('#pair-err').textContent = 'Enter the 6-digit code from VS Code.'; return; }
+    if (!CODE_RE.test(d)) { $('#pair-err').textContent = 'Enter the 8-character code from VS Code (letters and numbers, like K7QF-9XWM).'; return; }
     if (base && location.protocol === 'https:' && base.startsWith('http:')) {
       // Browsers block http:// requests from an https:// page (mixed content).
       $('#pair-err').textContent = 'This web app is served over HTTPS, so it can only reach computers over HTTPS (for example with tailscale serve). Or open the http:// address directly.';
@@ -1651,12 +2541,14 @@ function init() {
     finally { $('#pair-btn').disabled = false; }
   };
   $('#pair-btn').onclick = doPair;
-  $('#pair-cancel').onclick = () => { S.addMode = false; show('home'); };
+  $('#pair-cancel').onclick = () => { S.addMode = false; S.showPairForm = false; show('home'); };
+  $('#gh-btn').onclick = relaySignIn;
+  $('#pair-toggle').onclick = () => { S.showPairForm = true; renderSetup(); };
   code.addEventListener('keydown', e => { if (e.key === 'Enter') doPair(); });
 
   $('#settings-btn').onclick = openSettings;
   $('#comp-btn').onclick = openComputerPicker;
-  $('#new-btn').onclick = () => { if (!HOSTS.length) return show('setup'); openNewSheet(); };
+  $('#new-btn').onclick = () => { if (!HOSTS.length) { S.addMode = hasAny(); return show('setup'); } openNewSheet(); };
   $('#back').onclick = () => show('home');
   $('#agents-btn').onclick = () => openAgentMap();
   $('#s-menu').onclick = openSessionMenu;
@@ -1691,7 +2583,8 @@ function init() {
     if (S.subView) { S.subView(); return true; }
     if (!$('#palette').hidden) { hidePalette(); return true; }
     if (S.view === 'session') { show('home'); return true; }
-    if (S.view === 'setup' && S.addMode && HOSTS.length) { S.addMode = false; show('home'); return true; }
+    if (S.view === 'setup' && S.showPairForm && canRelaySignIn() && !Relay.signedIn) { S.showPairForm = false; renderSetup(); return true; }
+    if (S.view === 'setup' && hasAny()) { S.addMode = false; show('home'); return true; }
     return false;
   };
   if (window.matchMedia) matchMedia('(prefers-color-scheme: light)').addEventListener('change', applyTheme);
@@ -1702,23 +2595,30 @@ function init() {
 }
 
 async function boot() {
+  if (PENDING_LOGIN) {
+    const f = PENDING_LOGIN; PENDING_LOGIN = null;
+    if (!(await completeRelayLogin(f)) && !hasAny()) return;   // the setup screen shows why
+  }
+  if (Relay.signedIn) await Relay.start();
   if (PENDING_PAIR) {
     const c = PENDING_PAIR; PENDING_PAIR = null;
     try { await pairHost('', c); }
-    catch (e) { if (!HOSTS.length) { show('setup'); $('#pair-err').textContent = e.message; return; } toast(e.message, 'error'); }
+    catch (e) { if (!hasAny()) { show('setup'); $('#pair-err').textContent = e.message; return; } toast(e.message, 'error'); }
   }
   if (PENDING_ADD) {
     const a = PENDING_ADD; PENDING_ADD = null;
     const base = normalizeBase(a.base);
     try { if (!base) throw new Error('Bad address in the pairing link'); const h = await pairHost(base, a.code); toast(`Paired with ${h.name}`); }
     catch (e) {
-      if (!HOSTS.length) { S.addMode = true; show('setup'); $('#pair-addr').value = a.base; $('#pair-err').textContent = e.message; return; }
+      if (!hasAny()) { S.addMode = true; S.showPairForm = true; show('setup'); $('#pair-addr').value = a.base; $('#pair-err').textContent = e.message; return; }
       toast(e.message, 'error');
     }
   }
-  if (NATIVE && NATIVE.setHasHosts) NATIVE.setHasHosts(HOSTS.length > 0);
-  if (!HOSTS.length) { show('setup'); return; }
-  for (const h of HOSTS) connectHost(h);
+  if (NATIVE && NATIVE.setHasHosts) NATIVE.setHasHosts(hasAny());
+  if (PENDING_ERR && !hasAny()) { S.showPairForm = true; show('setup'); $('#pair-err').textContent = PENDING_ERR; return; }
+  if (PENDING_ERR) toast(PENDING_ERR, 'error');
+  if (!hasAny()) { show('setup'); return; }
+  for (const h of HOSTS) if (!(RT.get(h.id) || {}).es) connectHost(h);
   show('home');
 }
 init();

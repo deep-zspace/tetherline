@@ -21,10 +21,19 @@
       <img class="logo" src="icon.svg" alt="">
       <h1>Tetherline</h1>
       <p>Control Claude Code on your computer from here.</p>
-      <p class="hint">In VS Code, click <b>Remote</b> in the status bar, then <b>Pair a phone</b>. Enter what it shows.</p>
-      <input id="pair-addr" class="addr" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Computer address, e.g. 10.0.0.90:8765" aria-label="Computer address" hidden>
-      <input id="pair-code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123 456" aria-label="Pairing code">
-      <button id="pair-btn" class="btn primary wide">Pair</button>
+      <div id="gh-wrap" hidden>
+        <button id="gh-btn" class="btn accent wide gh-btn" data-icon="github">Sign in with GitHub</button>
+        <p class="fine">Works from anywhere. Messages are end-to-end encrypted, so the relay can't read them, and you approve this phone once on each computer.</p>
+        <button id="pair-toggle" class="btn soft wide">Pair with a code instead</button>
+      </div>
+      <p id="gh-err" class="err"></p>
+      <p id="gh-note" class="fine" hidden></p>
+      <div id="pair-form">
+        <p class="hint">In VS Code, click <b>Remote</b> in the status bar, then <b>Pair a phone</b>. Enter what it shows.</p>
+        <input id="pair-addr" class="addr" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Computer address, e.g. 10.0.0.90:8765" aria-label="Computer address" hidden>
+        <input id="pair-code" type="text" inputmode="text" autocapitalize="characters" autocomplete="one-time-code" autocorrect="off" spellcheck="false" maxlength="14" placeholder="XXXX-XXXX" aria-label="Pairing code, 8 letters and numbers">
+        <button id="pair-btn" class="btn primary wide">Pair</button>
+      </div>
       <button id="pair-cancel" class="btn soft wide" style="margin-top:8px" hidden>Cancel</button>
       <p id="pair-err" class="err"></p>
     </div>
@@ -42,6 +51,7 @@
     <div class="comp-row"><button id="comp-btn" class="comp-chip"><span data-icon="computer"></span><span id="comp-name">All computers</span><i id="comp-dot" class="cdot"></i><span data-icon="down" class="dd"></span></button></div>
     <main class="scroll" id="home-main">
       <div id="sync-warn" class="note warn" hidden>VS Code is reconnecting Claude tabs to Tetherline. Reload VS Code if this doesn't clear.</div>
+      <section id="relay-sec" hidden><div id="relay-cards"></div></section>
       <section id="needs-sec" hidden>
         <h3 class="section">Needs you</h3>
         <div id="needs"></div>
@@ -104,6 +114,7 @@
   <div id="toasts"></div>
 </div>
 </div>
+<script src="e2e.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

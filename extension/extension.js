@@ -10,6 +10,7 @@ const { execFile } = require('child_process');
 const { Bridge } = require('./bridge/server');
 const hooks = require('./bridge/hooks');
 const { loadConfig, HOME, socketPath } = require('./bridge/auth');
+const { normalizeUrl: normalizeRelayUrl } = require('./bridge/relay-link');
 
 const BIN_DIR = path.join(HOME, 'bin');
 const WRAPPER = path.join(BIN_DIR, 'tetherline-wrap');
@@ -45,6 +46,9 @@ async function activate(context) {
   reg('tetherline.start', async () => { await ctx.globalState.update('bridgeStopped', false); startServer(true); });
   reg('tetherline.stop', async () => { await ctx.globalState.update('bridgeStopped', true); await stopServer(); vscode.window.showInformationMessage('Tetherline stopped. Start it again from the Remote menu.'); });
   reg('tetherline.showLog', () => out.show());
+  reg('tetherline.relaySignIn', relaySignIn);
+  reg('tetherline.relaySignOut', relaySignOut);
+  reg('tetherline.relayPhones', relayPhones);
 
   context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => announceFolders()));
   context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(e => {
@@ -244,6 +248,19 @@ async function startServer(userAsked) {
     vscode.window.showInformationMessage(`Tetherline: "${d.name}" is paired.`);
     if (pairingPanel) pairingPanel.dispose();
   });
+  // Only this window hosts the bridge, so only this window runs the relay link and asks for approvals.
+  b.relay.on('status', render);
+  b.relay.on('approval', a => askRelayApproval(b, a));
+  b.relay.on('signed-out', e => {
+    if (e.reason !== 'user') {
+      // The relay can't wipe this computer: its key and approved phones stay until you choose.
+      vscode.window.showWarningMessage(`Tetherline: signed out of the relay (${e.reason}). Approved phones are kept for when you sign in again.`, 'Sign in', 'Forget approved phones').then(x => {
+        if (x === 'Sign in') relaySignIn();
+        else if (x === 'Forget approved phones' && bridge === b) b.relay.signOut().then(render);
+      });
+    }
+    render();
+  });
   render();
 }
 
@@ -303,6 +320,7 @@ function render() {
     `Live sync with Claude tabs: ${sync === 'on' ? 'on' : 'reconnecting'}`,
     `Phones connected: ${st.phones}`,
     `Terminal sessions (hooks): ${st.hooks === 'current' ? 'mirrored' : 'not mirrored'}${st.away ? ', away mode on' : ''}`,
+    `Relay (use anywhere): ${relaySummary()}`,
     'Click for options',
   ].join('\n');
   status.backgroundColor = pending ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
@@ -312,8 +330,16 @@ async function menu() {
   const st = currentState();
   const sync = syncStatus();
   const hooked = st && st.hooks === 'current';
+  const rs = bridge ? bridge.relay.status() : null;
+  const relayItems = !bridge ? [] : rs.signedIn
+    ? [
+      { label: `$(github) Signed in as @${rs.login} · ${plural(rs.trusted, 'phone')}`, detail: `Relay ${rs.connected ? 'connected' : 'reconnecting'} (${rs.url}). See and revoke approved phones`, cmd: 'tetherline.relayPhones' },
+      { label: '$(sign-out) Sign out of the relay', cmd: 'tetherline.relaySignOut' },
+    ]
+    : [{ label: '$(github) Sign in with GitHub (use anywhere)', detail: 'Reach this computer from anywhere through a relay, end-to-end encrypted', cmd: 'tetherline.relaySignIn' }];
   const items = [
     { label: '$(device-mobile) Pair a phone', detail: 'Shows a one-time code and QR code', cmd: 'tetherline.showPairing' },
+    ...relayItems,
     { label: '$(layout-panel-right) Open the Tetherline panel', detail: 'The phone app, inside VS Code', cmd: 'tetherline.openPanel' },
     { label: '$(key) Paired devices…', detail: 'See and revoke phones', cmd: 'tetherline.manageDevices' },
     { label: '$(terminal) ' + (hooked ? 'Stop mirroring terminal sessions' : 'Mirror terminal sessions too (hooks)'), detail: 'For `claude` running in a terminal', cmd: hooked ? 'tetherline.uninstallHooks' : 'tetherline.installHooks' },
@@ -375,6 +401,131 @@ function notifyPending(p) {
   vscode.window.showWarningMessage(`📱 Claude wants to use ${p.tool}${where}: ${summary}`, 'Allow', 'Deny').then(a => {
     if (a && bridge) bridge.resolvePending(p.id, { action: a === 'Allow' ? 'allow' : 'deny', from: 'desktop' });
   });
+}
+
+// =================================================================== relay (use anywhere)
+function plural(n, word) { return `${n} ${word}${n === 1 ? '' : 's'}`; }
+/** Quick pick labels render $(icon) syntax: names from other devices must not. */
+function safeLabel(s) { return String(s || '').replace(/\$\(/g, '$\u2009('); }
+
+function relaySummary() {
+  if (!bridge) return remoteState ? 'managed by the window that hosts the bridge' : 'bridge not running';
+  const r = bridge.relay.status();
+  if (r.remembered) return 'signed out by the relay (approved phones kept until you sign in again)';
+  if (!r.signedIn) return 'not signed in';
+  return `signed in as @${r.login}, ${r.connected ? 'connected' : 'reconnecting'}, ${plural(r.trusted, 'approved phone')}${r.pending ? `, ${r.pending} waiting for approval` : ''}`;
+}
+
+function needHostWindow() {
+  if (bridge) return false;
+  vscode.window.showWarningMessage(remoteState ? 'Use this from the VS Code window that hosts the Tetherline bridge.' : 'The Tetherline bridge is not running.');
+  return true;
+}
+
+async function relaySignIn() {
+  if (needHostWindow()) return;
+  let url = normalizeRelayUrl(cfg().get('relayUrl', ''));
+  if (!url) {
+    const typed = await vscode.window.showInputBox({
+      title: 'Tetherline: relay address',
+      prompt: 'The Tetherline relay this computer and your phone use (self-hosted or shared). It only ever sees encrypted messages.',
+      placeHolder: 'https://relay.example.com',
+      ignoreFocusOut: true,
+      validateInput: v => normalizeRelayUrl(v) ? null : 'Use an https:// address',
+    });
+    url = normalizeRelayUrl(typed);
+    if (!url) return;
+    const save = await vscode.window.showInformationMessage(`Save ${url} as your relay (setting tetherline.relayUrl)?`, 'Save', 'Not now');
+    if (save === 'Save') await cfg().update('relayUrl', url, vscode.ConfigurationTarget.Global);
+  }
+  if (!bridge) return;
+  const b = bridge;
+  try {
+    // GitHub's device flow with the relay's own GitHub app: you enter a short code on github.com.
+    // No GitHub token passes through VS Code or this extension (the relay accepts no other kind).
+    const st = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Tetherline: signing in with GitHub', cancellable: true }, (progress, cancel) => {
+      const ac = new AbortController();
+      cancel.onCancellationRequested(() => ac.abort());
+      return b.relay.signIn({
+        url, name: os.hostname(), signal: ac.signal,
+        onCode: async c => {
+          const go = await vscode.window.showInformationMessage(`Sign in to the Tetherline relay with GitHub. Enter this code on GitHub: ${c.userCode}`, {
+            modal: true, detail: `GitHub opens at ${c.verificationUri}. The code is copied for you and expires in ${Math.round(c.expiresIn / 60000)} minutes.`,
+          }, 'Copy & Open GitHub');
+          if (go !== 'Copy & Open GitHub') throw new Error('Sign-in cancelled');
+          await vscode.env.clipboard.writeText(c.userCode);
+          await vscode.env.openExternal(vscode.Uri.parse(c.verificationUri));
+          progress.report({ message: `waiting for code ${c.userCode} on github.com…` });
+        },
+      });
+    });
+    vscode.window.showInformationMessage(`Tetherline: signed in as @${st.login}. Sign in on your phone with the same GitHub account; you approve each phone here once.`);
+  } catch (e) {
+    log(`relay sign-in failed: ${e.message}`);
+    if (e.message !== 'Sign-in cancelled') vscode.window.showErrorMessage(`Tetherline: relay sign-in failed: ${e.message}`);
+  }
+  render();
+}
+
+async function relaySignOut() {
+  if (needHostWindow()) return;
+  if (!bridge.relay.signedIn && !bridge.relay.remembered) { vscode.window.showInformationMessage('Tetherline: not signed in to a relay.'); return; }
+  const ok = await vscode.window.showWarningMessage('Sign out of the relay? Phones can no longer reach this computer from anywhere, and every phone must be approved again after you sign back in.', { modal: true }, 'Sign out');
+  if (ok !== 'Sign out' || !bridge) return;
+  await bridge.relay.signOut();
+  vscode.window.showInformationMessage('Tetherline: signed out of the relay.');
+  render();
+}
+
+async function relayPhones() {
+  if (needHostWindow()) return;
+  const r = bridge.relay.status();
+  if (!r.signedIn) {
+    if (await vscode.window.showInformationMessage('Tetherline: sign in with GitHub first to use Tetherline from anywhere.', 'Sign in') === 'Sign in') relaySignIn();
+    return;
+  }
+  const fmt = t => t ? new Date(t).toLocaleString() : 'unknown';
+  const items = bridge.relay.trustedPhones().map(p => ({
+    label: `$(device-mobile) ${safeLabel(p.name)}`,
+    description: p.keyChanged ? 'key changed: needs approval again' : p.connected ? 'connected' : p.online ? 'online' : 'offline',
+    detail: `Approved ${fmt(p.approvedAt)}${p.login ? ` · @${p.login}` : ''}`,
+    id: p.id, name: p.name,
+  }));
+  items.push({ label: '$(sign-out) Sign out of the relay', id: '__signout' });
+  const pick = await vscode.window.showQuickPick(items, { placeHolder: items.length > 1 ? `Signed in as @${r.login}. Select a phone to revoke it` : `Signed in as @${r.login}. No approved phones yet: sign in on your phone with the same GitHub account` });
+  if (!pick) return;
+  if (pick.id === '__signout') return relaySignOut();
+  if (await vscode.window.showWarningMessage(`Revoke "${safeLabel(pick.name)}"? It is disconnected immediately and must be approved again.`, { modal: true }, 'Revoke') === 'Revoke' && bridge) {
+    bridge.relay.revoke(pick.id);
+    vscode.window.showInformationMessage('Phone revoked.');
+  }
+}
+
+/** Every relay phone is approved here once, after comparing the safety code with the phone. */
+async function askRelayApproval(b, a) {
+  // Device names come from the relay: keep them short and quote-free so a name can't pose as part of the question.
+  const name = safeLabel(a.name).replace(/["“”]/g, "'").slice(0, 40);
+  const msg = `Allow "${name}" (@${a.login}) to control this computer from anywhere? Check that the phone shows ${a.code}.`;
+  // A dialog can't be closed from code. If its request ends while it is open (the phone's key or
+  // session changed, or it expired), the answer is dropped: approve()/deny() only act on this exact
+  // request id, so a key swapped in behind an open dialog is never approved by it.
+  const choice = await vscode.window.showWarningMessage(msg, {
+    modal: true,
+    detail: `Safety code: ${a.code}\n\nOnly allow a phone you own and are holding right now. If the code on the phone is different, choose Deny: someone may be in the middle.`,
+  }, 'Allow', 'Deny');
+  if (b !== bridge) return;
+  const stale = !b.relay.pendingRequests().some(x => x.phoneId === a.phoneId && x.requestId === a.requestId);
+  if (stale) {
+    if (choice) vscode.window.showWarningMessage(`Tetherline: that request from "${name}" was cancelled before you answered (the phone reconnected, changed its key, or it expired). Nothing was approved; if it asks again, compare the new code.`);
+    return;
+  }
+  if (choice === 'Allow') {
+    if (b.relay.approve(a.phoneId, a.requestId)) vscode.window.showInformationMessage(`Tetherline: "${name}" can now control this computer from anywhere. Revoke it any time under Approved Phones.`);
+    else vscode.window.showWarningMessage('Tetherline: that request expired or changed. Nothing was approved; ask the phone to try again.');
+  } else {
+    // Closing the dialog cancels without the 10-minute cooldown; only an explicit Deny blocks the phone for a while.
+    b.relay.deny(a.phoneId, a.requestId, { cooldown: choice === 'Deny' });
+  }
 }
 
 // =================================================================== panel
@@ -462,14 +613,14 @@ code{font-size:15px}
   <div class="box">
     <div class="muted">Address</div><div><code id="addr"></code></div>
     <div class="muted" style="margin-top:12px">Pairing code</div>
-    <div class="code" id="code">······</div>
+    <div class="code" id="code">····-····</div>
     <div class="muted" id="exp"></div>
     <p><button id="new">New code</button></p>
   </div>
   <div class="card"><b>Android app</b><img id="qa" alt=""></div>
   <div class="card"><b>Any browser</b><img id="qw" alt=""></div>
 </div>
-<p class="muted">Codes are single use and expire in 5 minutes. Each paired phone gets its own key, which you can revoke any time under <b>Tetherline: Paired Devices</b>. The Tailscale address works from anywhere; Wi-Fi works on the same network.</p>
+<p class="muted">Codes are 8 letters and digits, single use, and expire in 5 minutes. Each paired phone gets its own key, which you can revoke any time under <b>Tetherline: Paired Devices</b>. The Tailscale address works from anywhere; Wi-Fi works on the same network. No Tailscale? Use <b>Tetherline: Sign In with GitHub (Use Anywhere)</b>.</p>
 <script nonce="${nonce}" src="${qrSrc}"></script>
 <script nonce="${nonce}">
 const vscode = acquireVsCodeApi();
@@ -480,9 +631,9 @@ function draw(){
   const l = links[idx];
   document.getElementById('addr').textContent = l.host;
   if (!code) return;
-  document.getElementById('code').textContent = code.slice(0,3) + ' ' + code.slice(3);
-  document.getElementById('qa').src = img('tetherline://pair?u=' + encodeURIComponent(l.base) + '&c=' + code);
-  document.getElementById('qw').src = img(l.base + '/#pair=' + code);
+  document.getElementById('code').textContent = code;
+  document.getElementById('qa').src = img('tetherline://pair?u=' + encodeURIComponent(l.base) + '&c=' + encodeURIComponent(code));
+  document.getElementById('qw').src = img(l.base + '/#pair=' + encodeURIComponent(code));
 }
 function tick(){
   const s = Math.max(0, Math.round((expires - Date.now())/1000));

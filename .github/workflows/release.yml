@@ -30,7 +30,7 @@ jobs:
           echo "VER=$VER" >> "$GITHUB_ENV"
 
       - name: Tests
-        run: node --test test/unit.test.js
+        run: node --test test/unit.test.js test/relay-link.test.js test/relay-e2e.test.mjs
 
       - name: Package the VS Code extension
         run: scripts/package-extension.sh
@@ -40,6 +40,7 @@ jobs:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          RELAY_URL: ${{ vars.RELAY_PUBLIC_URL }}
         run: |
           # Android installs updates only when they're signed with the same key, so never ship an
           # APK signed with a throwaway key: without the release key, the release has no APK.

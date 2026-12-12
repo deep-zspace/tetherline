@@ -20,9 +20,9 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - name: Syntax check
-        run: for f in extension/*.js extension/bridge/*.js extension/web/app.js test/*.js; do node --check "$f"; done
-      - name: Unit and bridge tests
-        run: node --test test/unit.test.js
+        run: for f in extension/*.js extension/bridge/*.js extension/web/app.js extension/web/e2e.js test/*.js test/*.mjs; do node --check "$f"; done
+      - name: Unit, bridge and relay end-to-end tests
+        run: node --test test/unit.test.js test/relay-link.test.js test/relay-e2e.test.mjs
 
   package:
     runs-on: ubuntu-latest

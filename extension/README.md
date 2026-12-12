@@ -18,9 +18,9 @@ Your phone and the Claude tab in VS Code control the **same session at the same 
 
 1. Install this extension and reload VS Code. Live sync turns on for every Claude tab, and a **Remote** item appears in the status bar.
 2. Click **Remote** → **Pair a phone**.
-3. On your phone, open the address shown, or use the Android app from the [releases page](https://github.com/deep-zspace/tetherline/releases). Then enter the 6-digit code.
+3. On your phone, open the address shown, or use the Android app from the [releases page](https://github.com/deep-zspace/tetherline/releases). Then enter the 8-character code (letters and digits, like `K7QF-9XWM`).
 
-Away from home, use [Tailscale](https://tailscale.com) on both devices and pair with the Tailscale address.
+Away from home, run **Tetherline: Sign In with GitHub (Use Anywhere)**: this computer connects out to a Tetherline relay (you enter a short code on github.com), and your phone signs in with the same GitHub account. You approve each phone here once after checking that both screens show the same safety code. Messages are end-to-end encrypted; the relay only sees ciphertext. Or use [Tailscale](https://tailscale.com) on both devices and pair with the Tailscale address.
 
 ## How it works
 
@@ -34,10 +34,10 @@ If anything fails, Claude runs exactly as it would without Tetherline.
 
 ## Security
 
-- **Pairing:** a one-time 6-digit code (5 minutes, single use, rate limited) is exchanged for a 256-bit key unique to each device. Only a hash of the key is stored, and you can revoke devices at any time.
+- **Pairing:** a one-time 8-character code of letters and digits (5 minutes, single use, rate limited) is exchanged for a 256-bit key unique to each device. Only a hash of the key is stored, and you can revoke devices at any time.
 - **Local-only parts:** the bridge's local socket and hook endpoint are reachable from this computer only.
 - **Bypass permissions** is off unless you turn it on.
-- **Encryption:** traffic on your LAN is plain HTTP. Use Tailscale, which is WireGuard-encrypted, anywhere else.
+- **Encryption:** traffic on your LAN is plain HTTP. Anywhere else, use the GitHub sign-in relay (end-to-end encrypted, safety-code approval per phone, pinned keys) or Tailscale, which is WireGuard-encrypted.
 
 ## Settings
 

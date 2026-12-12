@@ -24,6 +24,7 @@ const { Auth, HOME, socketPath } = require('./auth');
 const { MediaStore } = require('./media');
 const { AgentTracker } = require('./agents');
 const WS = require('./ws');
+const { RelayLink } = require('./relay-link');
 
 const WEB_DIR = path.join(__dirname, '..', 'web');
 const MIME = {
@@ -39,8 +40,9 @@ const SECURITY_HEADERS = {
   'Cross-Origin-Resource-Policy': 'same-origin',
   'Permissions-Policy': 'camera=(), geolocation=(), microphone=(self)',
 };
-// connect-src allows other paired computers: one UI can drive several bridges.
-const PAGE_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' http: https:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self' vscode-webview: vscode-file:";
+// connect-src allows other paired computers (one UI can drive several bridges) and wss: for a relay
+// (CSP's https: does not cover wss:), plus ws: on loopback only, for a relay under test on this machine.
+const PAGE_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' http: https: wss: ws://127.0.0.1:* ws://localhost:*; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self' vscode-webview: vscode-file:";
 // The API is bearer-token only (no cookies), so it can be called cross-origin safely.
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS', 'Access-Control-Max-Age': '600' };
 
@@ -73,7 +75,7 @@ function describeSuggestion(s) {
 }
 
 class Bridge extends EventEmitter {
-  /** opts: { port, host, claudePath, holdSeconds, ownedIdleMinutes, allowBypass, away, configFile, socketPath, workspaceFolders(), windowAgent, log } */
+  /** opts: { port, host, claudePath, holdSeconds, ownedIdleMinutes, allowBypass, away, configFile, socketPath, relayHome, workspaceFolders(), windowAgent, log } */
   constructor(opts) {
     super();
     this.opts = opts;
@@ -95,6 +97,9 @@ class Bridge extends EventEmitter {
     this.live.on('tap', (t, hello) => { t._helloPerms = hello.perms || []; this.attachTap(t); });
     this.live.on('window', w => { this.windowAgents.set(w.id, w); this.broadcastState(); });
     this.live.on('window-close', w => { this.windowAgents.delete(w.id); this.broadcastState(); });
+    // Use-anywhere link through a relay (GitHub sign-in, end-to-end encrypted). Approved relay
+    // phones become ordinary live clients (see addClient), so they get exactly the local protocol.
+    this.relay = new RelayLink({ bridge: this, home: opts.relayHome || HOME, log: this.log });
   }
 
   get hookToken() { return this.auth.hookToken; }
@@ -127,10 +132,13 @@ class Bridge extends EventEmitter {
     catch (e) { await Promise.all(this.servers.map(x => new Promise(r => x.close(() => r())))); throw e; }
     this.heartbeat = setInterval(() => this.ping(), 20000);
     this.gc = setInterval(() => this.collect(), 60000);
+    // Only once this process really hosts the bridge: a second window must never run a second link.
+    if (this.relay.signedIn) this.relay.connect();
   }
 
   stop() {
     clearInterval(this.heartbeat); clearInterval(this.gc);
+    this.relay.close();
     for (const p of [...this.pending.values()]) this.cancelPending(p, 'bridge stopped');
     for (const t of this.tailers.values()) t.tailer.close();
     for (const c of this.clients) try { c.end(); } catch { /* ignore */ }
@@ -274,7 +282,9 @@ class Bridge extends EventEmitter {
 
   /** Registers a live connection. c: { push(event, data), ping(), end(), deviceId } */
   addClient(c, who, watch) {
-    c.deviceId = who.kind === 'device' ? who.device.id : 'local';
+    // Relay phone ids live in their own namespace so LAN revocation (dropDevice) never matches them.
+    c.deviceId = who.kind === 'device' ? who.device.id : who.kind === 'relay' ? 'relay:' + who.device.id : 'local';
+    c.kind = who.kind;
     c.clientId = rid();
     c.watch = watch || null;
     this.clients.add(c);
@@ -311,6 +321,8 @@ class Bridge extends EventEmitter {
   }
 
   async onWsMessage(c, who, text) {
+    // A relay phone whose approval was revoked (or whose key no longer matches the pin) gets nothing, not even watch.
+    if (who.kind === 'relay' && !this.relay.isTrusted(who.device.id)) { c.end(); return; }
     let m; try { m = JSON.parse(text); } catch { return; }
     if (!m || typeof m !== 'object') return;
     if (m.op === 'watch') {
@@ -1044,7 +1056,7 @@ class Bridge extends EventEmitter {
       c.watch = b.sessionId;
       return this.json(res, 200, { ok: true });
     }
-    if (p === '/api/me' && m === 'GET') return this.json(res, 200, { kind: req.who.kind, device: req.who.kind === 'device' ? { id: req.who.device.id, name: req.who.device.name } : null });
+    if (p === '/api/me' && m === 'GET') return this.json(res, 200, { kind: req.who.kind, device: req.who.kind === 'device' || req.who.kind === 'relay' ? { id: req.who.device.id, name: req.who.device.name } : null });
     if (p === '/api/recent' && m === 'GET') return this.json(res, 200, { sessions: T.listRecent(40) });
     if (p === '/api/folders' && m === 'GET') {
       const set = new Set();
@@ -1122,7 +1134,8 @@ class Bridge extends EventEmitter {
   }
   revokeAllDevices() {
     this.auth.revokeAll();
-    for (const c of [...this.clients]) if (c.deviceId !== 'local') { try { c.end(); } catch { /* ignore */ } this.clients.delete(c); }
+    // LAN-paired devices only: relay phones are approved and revoked through this.relay.
+    for (const c of [...this.clients]) if (c.kind === 'device') { try { c.end(); } catch { /* ignore */ } this.clients.delete(c); }
     this.emit('devices');
   }
 }

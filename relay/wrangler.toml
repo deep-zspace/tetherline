@@ -1,0 +1,26 @@
+# Tetherline Relay on Cloudflare Workers. Setup: docs/relay.md.
+#   npx wrangler@4 deploy            (from this folder)
+# Secrets (never in this file):  wrangler secret put GITHUB_CLIENT_SECRET / STATE_SECRET
+name = "tetherline-relay"
+main = "src/worker.mjs"
+compatibility_date = "2026-06-01"
+workers_dev = true
+# Turn on Cloudflare's log tail only if you need it; the relay itself never logs tokens.
+[observability]
+enabled = false
+
+# One Durable Object per GitHub account. SQLite-backed objects are available on the free plan.
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "AccountRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["AccountRoom"]
+
+[vars]
+# Where "Sign in with GitHub" may send people back to (comma-separated prefixes).
+RETURN_URLS = "https://deep-zspace.github.io/tetherline/,tetherline://auth"
+# GITHUB_CLIENT_ID and PUBLIC_URL are passed at deploy time (`--var`, see
+# .github/workflows/relay.yml), so forks don't inherit someone else's OAuth app. PUBLIC_URL
+# defaults to the address the Worker is reached at (https://tetherline-relay.<you>.workers.dev).

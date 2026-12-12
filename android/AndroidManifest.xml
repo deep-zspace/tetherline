@@ -32,12 +32,19 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Scanning the pairing QR code opens tetherline://pair?u=<base url>&t=<token> -->
+            <!-- Scanning the pairing QR code opens tetherline://pair?u=<base url>&c=<8-character code> -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="tetherline" android:host="pair" />
+            </intent-filter>
+            <!-- Back from "Sign in with GitHub": tetherline://auth#relay_login=<one-time code>&relay=<relay url> -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="tetherline" android:host="auth" />
             </intent-filter>
         </activity>
 

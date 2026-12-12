@@ -56,9 +56,21 @@ Live sync needs macOS or Linux. On Windows, use VS Code with WSL.
 
 ### 3. Pair
 
-In VS Code, click **Remote** → **Pair a phone**. In the app, enter the address and the 6-digit code. Each phone gets its own key, and you can revoke keys under **Remote** → **Paired devices**.
+In VS Code, click **Remote** → **Pair a phone**. In the app, enter the address and the 8-character code (letters and digits, like `K7QF-9XWM`). Each phone gets its own key, and you can revoke keys under **Remote** → **Paired devices**.
 
 ## Use it from anywhere
+
+### Sign in with GitHub (relay)
+
+No Tailscale, no open ports: the computer dials out to a Tetherline relay, and the phone signs in with the same GitHub account.
+
+1. In VS Code, run **Tetherline: Sign In with GitHub (Use Anywhere)** and enter the relay address (self-hosted, see [docs/relay.md](docs/relay.md)). VS Code shows a short code; enter it at `github.com/login/device`.
+2. On the phone (the hosted web app or the Android app), tap **Sign in with GitHub**.
+3. Approve the phone once: VS Code and the phone show the same 12-character safety code. Check they match, tap **The code matches** on the phone and **Allow** in VS Code.
+
+Everything between the phone and the computer is end-to-end encrypted (ECDH P-256 + AES-GCM). The relay only routes ciphertext; it never sees your messages, code, approvals or Claude credentials. The safety code is built from both keys and fresh commit/reveal nonces, so even a malicious relay can't sit in the middle unnoticed. Being signed in to GitHub is not enough: every phone is approved on each computer, and both sides pin each other's keys. Details: [docs/relay-protocol.md](docs/relay-protocol.md).
+
+### Tailscale
 
 The simplest secure setup is [Tailscale](https://tailscale.com) (free for personal use). Install it on the computer and the phone, sign both into the same account, and pair using the computer's Tailscale address (`100.x.y.z:8765`). Traffic is end-to-end encrypted with WireGuard and never exposed to the internet.
 
@@ -72,11 +84,11 @@ Then pair with `https://<computer>.<tailnet>.ts.net`, and set `tetherline.public
 
 To keep the bridge off your LAN entirely, set `tetherline.host` to the computer's Tailscale IP.
 
-Sign-in over the public internet, without Tailscale, is planned. See [docs/internet-access.md](docs/internet-access.md).
+For other options, see [docs/internet-access.md](docs/internet-access.md).
 
 ## Security
 
-- **Pairing:** one-time 6-digit codes (5 minutes, single use, limited guesses, rate limited) are exchanged for a random 256-bit key per device. Only the key's SHA-256 is stored, in `~/.tetherline/config.json` (mode 600).
+- **Pairing:** one-time 8-character codes of letters and digits (40 bits; 5 minutes, single use, limited guesses, rate limited) are exchanged for a random 256-bit key per device. Only the key's SHA-256 is stored, in `~/.tetherline/config.json` (mode 600).
 - **Failed sign-ins:** 30 per 10 minutes per IP, then that IP is blocked.
 - **Local-only parts:** the hook endpoint, the VS Code panel's key and the tap socket only work from the computer itself. The socket also lives in an owner-only folder and needs a secret.
 - **Bypass permissions** is refused unless you enable `tetherline.allowBypassPermissions`.

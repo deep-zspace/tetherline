@@ -1,0 +1,90 @@
+name: Relay
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'relay/**'
+      - 'extension/web/e2e.js'
+      - 'extension/bridge/ws.js'
+      - '.github/workflows/relay.yml'
+  pull_request:
+    paths:
+      - 'relay/**'
+      - 'extension/web/e2e.js'
+      - 'extension/bridge/ws.js'
+      - '.github/workflows/relay.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: relay-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Syntax check
+        run: for f in relay/src/core.mjs relay/src/node.mjs relay/test/*.mjs; do node --check "$f"; done
+      - name: Relay tests (Node adapter + Workers adapter on a fake runtime)
+        run: node --test 'relay/test/*.test.mjs'
+
+  worker-bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Bundle the Worker (no deploy)
+        working-directory: relay
+        run: npx --yes wrangler@4 deploy --dry-run --outdir dist
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the self-hosting image
+        run: docker build -f relay/Dockerfile -t tetherline-relay:ci .
+      - name: Smoke test (health endpoint)
+        run: |
+          docker run -d --name relay -p 127.0.0.1:8787:8787 tetherline-relay:ci
+          for i in $(seq 1 20); do curl -fsS http://127.0.0.1:8787/api/info && exit 0; sleep 1; done
+          docker logs relay; exit 1
+
+  deploy:
+    # Only from main, and only once the owner has added the Cloudflare secrets (docs/relay.md).
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test, worker-bundle]
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      RELAY_GITHUB_CLIENT_ID: ${{ vars.RELAY_GITHUB_CLIENT_ID }}
+      RELAY_PUBLIC_URL: ${{ vars.RELAY_PUBLIC_URL }}
+    steps:
+      - name: Skip when Cloudflare is not set up
+        if: env.CLOUDFLARE_API_TOKEN == ''
+        run: echo "CLOUDFLARE_API_TOKEN is not set; skipping the relay deploy."
+      - uses: actions/checkout@v7
+        if: env.CLOUDFLARE_API_TOKEN != ''
+      - uses: actions/setup-node@v7
+        if: env.CLOUDFLARE_API_TOKEN != ''
+        with:
+          node-version: 24
+      - name: Deploy to Cloudflare Workers
+        if: env.CLOUDFLARE_API_TOKEN != ''
+        working-directory: relay
+        # Secrets (GITHUB_CLIENT_SECRET, STATE_SECRET) are set once with `wrangler secret put`
+        # and are kept across deploys. Public values come from repository variables.
+        run: |
+          args=(--keep-vars)
+          if [ -n "$RELAY_GITHUB_CLIENT_ID" ]; then args+=(--var "GITHUB_CLIENT_ID:$RELAY_GITHUB_CLIENT_ID"); fi
+          if [ -n "$RELAY_PUBLIC_URL" ]; then args+=(--var "PUBLIC_URL:$RELAY_PUBLIC_URL"); fi
+          npx --yes wrangler@4 deploy "${args[@]}"

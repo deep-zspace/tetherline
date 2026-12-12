@@ -2,6 +2,8 @@ name: Web app
 
 # Hosts the phone UI as an installable web app on GitHub Pages. It talks to your computers'
 # bridges directly (nothing goes through GitHub) and needs HTTPS bridges, e.g. `tailscale serve`.
+# Set the repository variable RELAY_PUBLIC_URL to your relay's https address to bake it in as the
+# default, which turns on "Sign in with GitHub" (without it the page asks for a relay in Settings).
 on:
   push:
     branches: [main]
@@ -26,6 +28,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: scripts/build-web.sh
+        env:
+          RELAY_URL: ${{ vars.RELAY_PUBLIC_URL }}
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:

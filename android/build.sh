@@ -15,6 +15,21 @@ echo "build-tools: $BT"; echo "platform:    $PLAT"; echo "version:     $VER ($CO
 rm -rf build && mkdir -p build/gen build/classes build/dex
 # The app UI is the same code the bridge serves; bundle it so one app can drive many computers.
 rm -rf assets/app && mkdir -p assets/app && cp ../extension/web/* assets/app/
+# RELAY_URL=https://relay.example.com bakes in a default relay, which turns on "Sign in with GitHub".
+# The app's file:// page has its own storage, so without it users enter a relay in its Settings.
+if [ -n "${RELAY_URL:-}" ]; then
+  [[ "$RELAY_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$ ]] || { echo "RELAY_URL must be a plain https:// URL" >&2; exit 1; }
+  python3 - assets/app/index.html "${RELAY_URL%/}" <<'PY'
+import sys, html
+f, relay = sys.argv[1], sys.argv[2]
+s = open(f).read()
+anchor = '<meta charset="utf-8">\n'
+assert anchor in s, 'index.html changed: no charset meta to anchor on'
+s = s.replace(anchor, anchor + f'<meta name="tetherline-relay" content="{html.escape(relay, quote=True)}">\n', 1)
+open(f, 'w').write(s)
+PY
+  echo "relay:       ${RELAY_URL%/}"
+fi
 "$BT/aapt2" compile --dir res -o build/res.zip
 "$BT/aapt2" link -I "$PLAT" --manifest AndroidManifest.xml -A assets --java build/gen \
   --min-sdk-version 26 --target-sdk-version 35 --version-code "$CODE" --version-name "$VER" \

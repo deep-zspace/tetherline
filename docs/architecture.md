@@ -52,7 +52,7 @@ Images are stored once in an in-memory LRU (`media.js`) and sent to the phone as
 
 ## Security model
 
-- **Pairing:** a 6-digit code, valid 5 minutes, single use, 5 wrong guesses, rate limited per IP. It is exchanged for a random 256-bit device key. Only the key's SHA-256 is stored, and keys are compared in constant time.
+- **Pairing:** an 8-character code of letters and digits (`XXXX-XXXX`, Crockford base32, 40 bits), valid 5 minutes, single use, 5 wrong guesses, rate limited per IP. It is exchanged for a random 256-bit device key. Only the key's SHA-256 is stored, and keys are compared in constant time.
 - **Failed sign-ins:** limited per IP. Valid keys always pass.
 - **WebSocket key:** sent in `Sec-WebSocket-Protocol` (`tetherline, cr.<key>`), never in the URL.
 - **Local-only endpoints:** the VS Code panel's key and the hook endpoint only work from loopback. The hook secret lives in a 0600 header file, so it never appears in `ps` output.

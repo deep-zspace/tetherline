@@ -21,7 +21,8 @@ test.after(() => fs.rmSync(HOME, { recursive: true, force: true }));
 test('pairing: a code is single use and yields a working device token', () => {
   const a = new Auth({ configFile: path.join(HOME, 'auth1.json') });
   const { code } = a.newPairingCode();
-  assert.match(code, /^\d{6}$/);
+  // 8 Crockford base32 characters (no I, L, O, U), shown as XXXX-XXXX.
+  assert.match(code, /^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/);
   const r = a.pair(code, 'Pixel', '10.0.0.5');
   assert.ok(r.token.length >= 40);
   assert.equal(a.check(r.token, '10.0.0.5', false).kind, 'device');
@@ -36,8 +37,29 @@ test('pairing: a new code invalidates the previous one; wrong guesses burn the c
   const first = a.newPairingCode().code;
   const second = a.newPairingCode().code;
   if (first !== second) assert.throws(() => a.pair(first, 'x', '1.1.1.1'));
-  for (let i = 0; i < 5; i++) assert.throws(() => a.pair('000000' === second ? '111111' : '000000', 'x', '1.1.1.2'));
+  const wrong = second === '0000-0000' ? '1111-1111' : '0000-0000';
+  for (let i = 0; i < 5; i++) assert.throws(() => a.pair(wrong, 'x', '1.1.1.2'));
   assert.throws(() => a.pair(second, 'x', '1.1.1.3'), /wrong or expired/);
+});
+
+test('pairing: typed codes are normalized (case, dashes, spaces, O/0 and I/L/1 look-alikes)', () => {
+  const a = new Auth({ configFile: path.join(HOME, 'auth4.json') });
+  for (const mangle of [c => c.toLowerCase(), c => c.replace('-', ''), c => c.replace('-', ' '), c => c.replace(/0/g, 'o').replace(/1/g, 'l')]) {
+    const { code } = a.newPairingCode();
+    assert.equal(a.pair(mangle(code), 'Phone', '10.0.0.' + code.charCodeAt(0)).device.name, 'Phone');
+  }
+  const { code } = a.newPairingCode();
+  assert.throws(() => a.pair(code.slice(0, 8), 'x', '10.0.1.1'), /wrong or expired/);   // a prefix is not the code
+  assert.throws(() => a.pair({ toString: () => code }, 'x', '10.0.1.2'), /wrong or expired/);   // only strings
+  assert.throws(() => a.pair(code + 'X', 'x', '10.0.1.3'), /wrong or expired/);
+});
+
+test('pairing: codes are spread over the whole Crockford alphabet', () => {
+  const a = new Auth({ configFile: path.join(HOME, 'auth5.json') });
+  const seen = new Set();
+  for (let i = 0; i < 400; i++) for (const ch of a.newPairingCode().code.replace('-', '')) seen.add(ch);
+  assert.equal(seen.size, 32);
+  for (const bad of 'ILOU') assert.ok(!seen.has(bad));
 });
 
 test('auth: the local token only works from loopback; revoked devices stop working', () => {

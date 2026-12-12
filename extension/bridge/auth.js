@@ -4,9 +4,10 @@
 //  * Each paired phone/browser gets its own random 256-bit device token. Only its SHA-256 is
 //    stored, so the config file never contains a usable credential. Devices can be revoked
 //    one by one.
-//  * Pairing uses a short-lived one-time 6-digit code shown in VS Code (typed or scanned as a
-//    QR code). Codes expire after 5 minutes, are single use, allow 5 wrong guesses, and pairing
-//    attempts are rate limited per IP.
+//  * Pairing uses a short-lived one-time code shown in VS Code (typed or scanned as a QR code):
+//    8 characters of Crockford base32, "XXXX-XXXX" (40 bits; a 6-digit code was only 20 bits).
+//    Codes expire after 5 minutes, are single use, allow 5 wrong guesses in total, and pairing
+//    attempts are rate limited per IP. Typed codes are normalized (case, O/0, I/L/1, dashes).
 //  * A separate local token (loopback only) lets the VS Code panel embed the UI.
 //  * Failed authentication is rate limited per IP.
 
@@ -14,6 +15,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const { randomCode, normalizeCode } = require('../web/e2e.js');
 
 const HOME = process.env.TETHERLINE_HOME || path.join(os.homedir(), '.tetherline');
 migrateLegacyHome();
@@ -140,25 +142,25 @@ class Auth {
   newPairingCode() {
     const now = Date.now();
     this.codes.clear();   // only the code on screen is valid
-
-    let code;
-    do { code = String(crypto.randomInt(0, 1000000)).padStart(6, '0'); } while (this.codes.has(code));
-    this.codes.set(code, { expires: now + 5 * 60 * 1000, tries: 0 });
+    const code = randomCode(8);   // "XXXX-XXXX", uniform over the 32-letter Crockford alphabet
+    this.codes.set(normalizeCode(code), { expires: now + 5 * 60 * 1000, tries: 0 });
     return { code, expires: now + 5 * 60 * 1000 };
   }
 
   /** Exchange a pairing code for a device token. Throws on failure. */
   pair(code, name, ip) {
     if (!this.pairLimiter.hit(ip)) throw Object.assign(new Error('Too many pairing attempts. Wait a few minutes.'), { status: 429 });
-    code = String(code || '').replace(/\D/g, '');
+    const typed = normalizeCode(typeof code === 'string' ? code.slice(0, 64) : '');
     const now = Date.now();
-    const entry = this.codes.get(code);
+    // Constant-time comparison against the live code(s); never a Map lookup keyed by the guess.
+    let key = null, entry = null;
+    for (const [c, v] of this.codes) if (eqStr(typed, c)) { key = c; entry = v; }
     if (!entry || entry.expires < now) {
       // Count a wrong guess against every live code so codes can't be brute forced in parallel.
       for (const [c, v] of this.codes) { v.tries++; if (v.tries >= 5) this.codes.delete(c); }
       throw Object.assign(new Error('That code is wrong or expired. Get a new one in VS Code.'), { status: 401 });
     }
-    this.codes.delete(code);
+    this.codes.delete(key);
     const token = crypto.randomBytes(32).toString('base64url');
     const device = {
       id: crypto.randomBytes(6).toString('hex'),

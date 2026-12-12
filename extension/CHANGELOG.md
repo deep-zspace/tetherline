@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.0
+
+- **Sign in with GitHub, use it from anywhere:** a self-hostable relay (Cloudflare Workers or Docker) forwards
+  end-to-end encrypted frames between your phone and computers. No Tailscale, no open ports.
+  - Computers sign in with GitHub's device flow through the relay's own OAuth app; phones with the OAuth web
+    flow and PKCE. The relay never accepts GitHub tokens minted for other apps.
+  - Every phone is approved once per computer with a 12-character safety code built from both keys and
+    commit/reveal nonces. The phone confirms the code too, and both sides pin each other's keys.
+  - Approvals are bound to the exact request on screen; the relay can't wipe a computer's key or approved
+    phones, and phones can't remove other devices.
+- Pairing codes are now 8 characters of letters and digits (`K7QF-9XWM`, 40 bits).
+- New forest and gold colour palette.
+
 ## 0.5.0
 
 - Renamed from "Claude Remote" to **Tetherline**: an independent project, not affiliated with Anthropic. New icon and colours.

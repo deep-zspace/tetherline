@@ -137,7 +137,7 @@ public class MainActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
                 Uri u = req.getUrl();
-                if ("tetherline".equals(u.getScheme())) { handlePairUri(u); return true; }
+                if ("tetherline".equals(u.getScheme())) { handleDeepLink(u); return true; }
                 if (u.toString().startsWith("file:///android_asset/")) return false;
                 // Links in Claude's messages open in the real browser.
                 try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (ActivityNotFoundException ignored) { }
@@ -166,23 +166,65 @@ public class MainActivity extends Activity {
     boolean handleIntent(Intent intent) {
         if (intent == null || intent.getData() == null) return false;
         Uri u = intent.getData();
-        if ("tetherline".equals(u.getScheme())) { handlePairUri(u); return true; }
+        // Every deep-link path loads the app page itself when it isn't showing yet.
+        if ("tetherline".equals(u.getScheme())) { handleDeepLink(u); return true; }
         return false;
+    }
+
+    boolean isAppPage() {
+        String url = web.getUrl();
+        return url != null && url.startsWith("file:///android_asset/app/index.html");
+    }
+
+    /** tetherline://pair (QR pairing on the same network) or tetherline://auth (back from GitHub sign-in). */
+    void handleDeepLink(Uri u) {
+        String host = u.getHost();
+        if ("pair".equals(host)) handlePairUri(u);
+        else if ("auth".equals(host)) handleAuthUri(u);
+        else if (!isAppPage()) loadHome();
     }
 
     void handlePairUri(Uri u) {
         String base = u.getQueryParameter("u");
-        String code = u.getQueryParameter("c");
-        if (base == null || code == null || !code.matches("\\d{6}")) { Toast.makeText(this, "That pairing link is incomplete. Get a new one in VS Code.", Toast.LENGTH_LONG).show(); return; }
+        String code = normalizeCode(u.getQueryParameter("c"));
+        if (base == null || code == null) { Toast.makeText(this, "That pairing link is incomplete. Get a new one in VS Code.", Toast.LENGTH_LONG).show(); if (!isAppPage()) loadHome(); return; }
         pair(base, code);
+    }
+
+    /**
+     * Pairing codes: 8 Crockford base32 characters. Same rules as normalizeCode in e2e.js
+     * (uppercase, O->0, I/L->1, separators dropped); returns null unless exactly 8 valid characters.
+     */
+    static String normalizeCode(String in) {
+        if (in == null) return null;
+        String c = in.toUpperCase(java.util.Locale.ROOT).replace('O', '0').replace('I', '1').replace('L', '1').replaceAll("[^0-9A-Z]", "");
+        return c.matches("[0-9A-HJKMNP-TV-Z]{8}") ? c : null;
+    }
+
+    /**
+     * The relay sends the browser back to tetherline://auth#relay_login=...&relay=...; the web app
+     * checks the fragment, makes this phone's key pair and finishes sign-in. The fragment is
+     * restricted to URL-safe characters before it goes anywhere near JavaScript.
+     */
+    void handleAuthUri(Uri u) {
+        String frag = u.getEncodedFragment();
+        if (frag == null || frag.length() > 2000 || !frag.matches("[A-Za-z0-9_.~%=&+-]+") || !frag.contains("relay_login=")) {
+            Toast.makeText(this, "That sign-in link is broken. Try signing in again.", Toast.LENGTH_LONG).show();
+            if (!isAppPage()) loadHome();
+            return;
+        }
+        if (isAppPage() && pageReady) {
+            js("window.onNativeAuth && window.onNativeAuth(" + JSONObject.quote(frag) + ")");
+        } else {
+            web.loadUrl("file:///android_asset/app/index.html#" + frag);
+        }
     }
 
     /** Adds a computer: the app exchanges the one-time code for this phone's own key on that computer. */
     void pair(String base, String code) {
         base = normalizeBase(base);
-        if (base == null) { Toast.makeText(this, "That address doesn't look right", Toast.LENGTH_LONG).show(); return; }
-        String url = web.getUrl();
-        if (url != null && url.startsWith("file:///android_asset/app/index.html") && pageReady) {
+        if (base == null) { Toast.makeText(this, "That address doesn't look right", Toast.LENGTH_LONG).show(); if (!isAppPage()) loadHome(); return; }
+        if (isAppPage() && pageReady) {
             js("window.onNativePair && window.onNativePair(" + JSONObject.quote(base) + "," + JSONObject.quote(code) + ")");
         } else {
             web.loadUrl("file:///android_asset/app/index.html#add=" + Uri.encode(base) + "&code=" + code);
@@ -352,8 +394,8 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void clearNotification() { ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).cancel(NOTIF_ID); }
         @JavascriptInterface public void pairWith(String address, String code) {
             runOnUiThread(() -> {
-                String c = code == null ? "" : code.replaceAll("\\D", "");
-                if (c.length() != 6) { Toast.makeText(MainActivity.this, "Enter the 6-digit code from VS Code", Toast.LENGTH_LONG).show(); return; }
+                String c = normalizeCode(code);
+                if (c == null) { Toast.makeText(MainActivity.this, "Enter the 8-character code from VS Code", Toast.LENGTH_LONG).show(); return; }
                 MainActivity.this.pair(address, c);
             });
         }
@@ -364,6 +406,20 @@ public class MainActivity extends Activity {
             return n.isEmpty() ? "Android phone" : n;
         }
         @JavascriptInterface public boolean isForeground() { return foreground; }
+        /**
+         * Opens a page in the user's real browser (GitHub sign-in must not run inside this WebView).
+         * https only, so the page can't use this to launch other apps or local files.
+         */
+        @JavascriptInterface public void openExternal(String url) {
+            if (url == null || url.length() > 2000) return;
+            Uri u = Uri.parse(url);
+            if (!"https".equals(u.getScheme()) || u.getHost() == null || u.getHost().isEmpty() || u.getUserInfo() != null) return;
+            runOnUiThread(() -> {
+                Intent i = new Intent(Intent.ACTION_VIEW, u).addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                try { startActivity(i); }
+                catch (ActivityNotFoundException e) { Toast.makeText(MainActivity.this, "No web browser found", Toast.LENGTH_LONG).show(); }
+            });
+        }
         @JavascriptInterface public void setDarkBars(boolean dark) { darkBars = dark; runOnUiThread(MainActivity.this::styleSystemBars); }
         @JavascriptInterface public void setHasHosts(boolean has) { prefs.edit().putBoolean("hasHosts", has).apply(); }
         @JavascriptInterface public void unpair() { runOnUiThread(() -> { prefs.edit().remove("base").apply(); web.clearCache(false); web.loadUrl("file:///android_asset/setup.html"); }); }
