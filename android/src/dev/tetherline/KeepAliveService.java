@@ -1,4 +1,4 @@
-package dev.clauderemote;
+package dev.tetherline;
 
 import android.app.Notification;
 import android.app.PendingIntent;
@@ -10,7 +10,7 @@ import android.os.IBinder;
 
 /** Keeps the app process (and its live WebView connection) alive while backgrounded. */
 public class KeepAliveService extends Service {
-    static final String CHANNEL = "claude-remote-bg";
+    static final String CHANNEL = "tetherline-bg";
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
@@ -18,7 +18,7 @@ public class KeepAliveService extends Service {
         PendingIntent pi = PendingIntent.getActivity(this, 1, open, PendingIntent.FLAG_IMMUTABLE);
         Notification n = (Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, CHANNEL) : new Notification.Builder(this))
                 .setSmallIcon(R.drawable.ic_stat)
-                .setContentTitle("Claude Remote is connected")
+                .setContentTitle("Tetherline is connected")
                 .setContentText("You'll be notified when Claude needs you")
                 .setContentIntent(pi)
                 .setOngoing(true)

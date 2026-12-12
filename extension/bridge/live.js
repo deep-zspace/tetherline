@@ -2,7 +2,7 @@
 // Local control plane: a Unix socket (owner-only permissions) that
 //   * process taps connect to (one per Claude Code tab in VS Code), and
 //   * VS Code windows connect to, so the bridge can open sessions in the right window.
-// Every connection must present the hook token from ~/.claude-remote/config.json.
+// Every connection must present the hook token from ~/.tetherline/config.json.
 
 const net = require('net');
 const fs = require('fs');
@@ -113,7 +113,7 @@ class LiveServer extends EventEmitter {
     if (fs.existsSync(this.socketPath)) {
       // A live socket means another bridge owns it; a dead one is a leftover from a crash.
       const alive = await new Promise(res => { const c = net.connect(this.socketPath); c.on('connect', () => { c.destroy(); res(true); }); c.on('error', () => res(false)); });
-      if (alive) throw Object.assign(new Error('Another Claude Remote bridge is running'), { code: 'EADDRINUSE' });
+      if (alive) throw Object.assign(new Error('Another Tetherline bridge is running'), { code: 'EADDRINUSE' });
       try { fs.unlinkSync(this.socketPath); } catch { /* ignore */ }
     }
     this.server = net.createServer(sock => this.accept(sock));

@@ -1,21 +1,33 @@
 #!/usr/bin/env bash
-# Packages the VS Code extension into claude-remote-<version>.vsix (no npm/vsce needed).
+# Packages the VS Code extension into dist/tetherline-<version>.vsix.
+# Uses the official @vscode/vsce when Node/npx is available (CI, publishing); otherwise builds the
+# same .vsix by hand, so you can package on a machine without Node.
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 VER=$(python3 -c 'import json;print(json.load(open("extension/package.json"))["version"])')
-OUT="$(pwd)/claude-remote-$VER.vsix"
+PUB=$(python3 -c 'import json;print(json.load(open("extension/package.json"))["publisher"])')
+mkdir -p dist
+OUT="$(pwd)/dist/tetherline-$VER.vsix"
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/extension"
-cp -r extension/package.json extension/extension.js extension/uninstall.js extension/bridge extension/web extension/media "$TMP/extension/"
-cp README.md "$TMP/extension/README.md"; cp LICENSE "$TMP/extension/LICENSE.txt"
+cp -r extension/package.json extension/extension.js extension/uninstall.js extension/bridge extension/web extension/media \
+  extension/README.md extension/CHANGELOG.md "$TMP/extension/"
+cp LICENSE "$TMP/extension/LICENSE.txt"; cp THIRD_PARTY_NOTICES.md "$TMP/extension/"
+rm -f "$OUT"
+
+if [ -z "${MANUAL:-}" ] && command -v npx >/dev/null 2>&1; then
+  (cd "$TMP/extension" && npx --yes @vscode/vsce@3 package --no-dependencies --allow-missing-repository -o "$OUT")
+  echo "$OUT"; exit 0
+fi
+
 cat > "$TMP/extension.vsixmanifest" <<XML
 <?xml version="1.0" encoding="utf-8"?>
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011" xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011">
   <Metadata>
-    <Identity Language="en-US" Id="claude-remote" Version="$VER" Publisher="local" />
-    <DisplayName>Claude Remote</DisplayName>
-    <Description xml:space="preserve">Control Claude Code sessions from your phone, on any provider (Bedrock, Vertex, API).</Description>
-    <Tags>claude,claude code,remote,bedrock,android</Tags>
+    <Identity Language="en-US" Id="tetherline" Version="$VER" Publisher="$PUB" />
+    <DisplayName>Tetherline</DisplayName>
+    <Description xml:space="preserve">Phone remote for Claude Code, live-synced with the VS Code panel. Not affiliated with Anthropic.</Description>
+    <Tags>claude code,remote,phone,mobile,bedrock,android</Tags>
     <Categories>Other</Categories>
     <GalleryFlags>Public</GalleryFlags>
     <Properties>
@@ -31,6 +43,7 @@ cat > "$TMP/extension.vsixmanifest" <<XML
   <Assets>
     <Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true" />
     <Asset Type="Microsoft.VisualStudio.Services.Content.Details" Path="extension/README.md" Addressable="true" />
+    <Asset Type="Microsoft.VisualStudio.Services.Content.Changelog" Path="extension/CHANGELOG.md" Addressable="true" />
     <Asset Type="Microsoft.VisualStudio.Services.Content.License" Path="extension/LICENSE.txt" Addressable="true" />
     <Asset Type="Microsoft.VisualStudio.Services.Icons.Default" Path="extension/media/icon.png" Addressable="true" />
   </Assets>

@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<meta name="theme-color" content="#1f1e1d">
+<meta name="theme-color" content="#14171b">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>Claude Remote</title>
+<title>Tetherline</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="app.css">
@@ -19,7 +19,7 @@
   <section id="v-setup" class="view" hidden>
     <div class="setup">
       <img class="logo" src="icon.svg" alt="">
-      <h1>Claude Remote</h1>
+      <h1>Tetherline</h1>
       <p>Control Claude Code on your computer from here.</p>
       <p class="hint">In VS Code, click <b>Remote</b> in the status bar, then <b>Pair a phone</b>. Enter what it shows.</p>
       <input id="pair-addr" class="addr" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Computer address, e.g. 10.0.0.90:8765" aria-label="Computer address" hidden>
@@ -35,13 +35,13 @@
     <header class="topbar">
       <div class="brand">
         <img src="icon.svg" alt="">
-        <div class="brand-text"><b>Claude Remote</b><small><span id="conn" class="dot"></span><span id="host">connecting…</span></small></div>
+        <div class="brand-text"><b>Tetherline</b><small><span id="conn" class="dot"></span><span id="host">connecting…</span></small></div>
       </div>
       <button id="settings-btn" class="iconbtn" aria-label="Settings" data-icon="settings"></button>
     </header>
     <div class="comp-row"><button id="comp-btn" class="comp-chip"><span data-icon="computer"></span><span id="comp-name">All computers</span><i id="comp-dot" class="cdot"></i><span data-icon="down" class="dd"></span></button></div>
     <main class="scroll" id="home-main">
-      <div id="sync-warn" class="note warn" hidden>VS Code is reconnecting Claude tabs to Claude Remote. Reload VS Code if this doesn't clear.</div>
+      <div id="sync-warn" class="note warn" hidden>VS Code is reconnecting Claude tabs to Tetherline. Reload VS Code if this doesn't clear.</div>
       <section id="needs-sec" hidden>
         <h3 class="section">Needs you</h3>
         <div id="needs"></div>

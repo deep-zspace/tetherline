@@ -1,97 +1,125 @@
-# Claude Remote
+<p align="center"><img src="extension/media/icon.png" width="96" alt="Tetherline icon"></p>
 
-Control Claude Code on your computer from your phone, on **any provider**: Amazon Bedrock, Google Vertex or the Anthropic API. It works like Remote Control, but self-hosted, with nothing going through anyone else's servers.
+<h1 align="center">Tetherline</h1>
 
-**Live-synced with the Claude Code VS Code extension.** Your phone and the VS Code Claude tab drive the *same* session, at the same time:
+<p align="center"><b>A phone remote for Claude Code.</b> Live-synced with the VS Code panel and self-hosted, on any provider.</p>
 
-- Messages typed on the phone show up in the VS Code chat, and the reverse.
-- Approvals (edits, commands, plans, Claude's questions) appear on both devices; whichever you answer first wins, and the other one closes.
-- Model, effort and permission mode changes (Ask, Accept edits, Plan, Auto) apply to the open session.
-- Slash commands, skills and plugins all work, plus compact, context usage, MCP server toggles, Stop and Ctrl+B background.
-- Live streaming text and thinking, tool calls with diffs, todo lists and cost.
-- Voice input (native in the Android app) and photo attachments.
-- Start a new session from the phone, or reopen a past one: it opens as a real Claude tab in VS Code.
-- Optional: mirror `claude` running in a terminal (hooks), with approvals and replies from the phone in Away mode.
+<p align="center">
+<a href="https://github.com/deep-zspace/tetherline/actions/workflows/ci.yml"><img src="https://github.com/deep-zspace/tetherline/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+<a href="https://github.com/deep-zspace/tetherline/releases"><img src="https://img.shields.io/github/v/release/deep-zspace/tetherline" alt="Release"></a>
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT"></a>
+</p>
+
+Claude Code's own Remote Control needs a claude.ai account. Tetherline gives you the same thing for any provider: **Amazon Bedrock, Google Vertex AI or the Anthropic API**. It runs on your computer, so your code and conversations never pass through a third-party server.
+
+Your phone and the Claude tab in VS Code drive the **same session at the same time**:
+
+- **Messages:**
+  - What you type on the phone appears in the VS Code chat, and the reverse.
+  - Text and thinking stream live.
+  - Markdown, tables, code and images render as they do in VS Code.
+- **Approvals, plans and questions** show the same options as VS Code on both devices. Whichever you answer first wins and the other one closes. The phone notifies you when Claude needs you.
+- **Session controls:**
+  - Model, effort, ultracode, thinking and fast mode.
+  - Permission modes: Manual, Accept edits, Plan, Auto and Don't ask.
+  - Output style, slash commands, MCP toggles, context usage, Stop, and sending a task to the background.
+- **Agents:** a live agent map, every agent's transcript, background tasks, and agent hand-backs shown as they are in the panel.
+- **Several computers in one app,** each with its own sessions. Start or reopen a session from the phone, and it opens as a real Claude tab in VS Code.
+- **Input:** voice (Android), camera and photo attachments.
 
 ```
- Phone app ──HTTP+SSE──► Bridge (inside VS Code) ◄──unix socket──► tap ◄──stdio──► claude  ◄── same process
-   (Tailscale / Wi-Fi)        :8765                                   ▲
-                                                                      └── VS Code Claude panel (stdio)
+ Phone / browser ──WebSocket──► Bridge (in VS Code) ◄──unix socket──► tap ◄──stdio──► claude
+   (Tailscale or LAN)              :8765                                ▲              one process
+                                                                        └──── VS Code Claude panel
 ```
-
-## How it works
-
-The official Claude Code extension has a setting, `claudeCode.claudeProcessWrapper`: an executable it launches `claude` through. Claude Remote sets it to a tiny wrapper (`~/.claude-remote/bin/claude-remote-wrap`) that runs **the tap** (`tap.js`). The tap starts the real `claude` and forwards every byte between it and the VS Code panel, unchanged. It also mirrors the conversation to the bridge and lets the bridge inject into that same process:
-
-- **Phone messages** are written to Claude's input. The CLI echoes them (the extension runs it with `--replay-user-messages`), so the VS Code chat shows them.
-- **Permission prompts** go to both devices. When the phone answers, the tap answers Claude and closes the VS Code dialog, and drops VS Code's late reply.
-- **Controls** (`set_permission_mode`, `apply_flag_settings` for model and effort, `interrupt`, `get_context_usage`, `mcp_status`/`mcp_toggle`, `background_tasks`, `rename_session`) go over Claude Code's own control channel, the protocol the Agent SDK uses.
-
-Live sync is always on. There's nothing to toggle: the extension keeps the setting in place for every window.
-
-Safety: if the bridge is down, the tap is a plain pipe. If the tap itself can't start, the wrapper runs `claude` directly. Anything that isn't a chat session (sign-in, probes, subcommands) passes straight through.
-
-When no VS Code window has the session's folder open, the bridge runs the session itself with the same `claude` binary, your settings, CLAUDE.md, MCP servers, skills and Bedrock config. When you later open that session in VS Code, the bridge copy closes and VS Code takes over, so it never forks.
 
 ## Install
 
-```bash
-cd ~/data/projects/claude-remote && ./package-vsix.sh
-```
-```bash
-code --install-extension ~/data/projects/claude-remote/claude-remote-0.2.0.vsix --force
-```
+There are three parts: the **VS Code extension** on each computer, and on the phone either the **Android app** or the **web app**.
 
-Reload VS Code. Claude Remote then:
+### 1. VS Code extension (each computer)
 
-- starts the bridge,
-- turns on live sync for every Claude tab,
-- shows a **Remote** item in the status bar.
-
-Claude tabs that were already open switch over after their current reply.
-
-**Android app:**
+Download `tetherline-<version>.vsix` from the [latest release](https://github.com/deep-zspace/tetherline/releases/latest), then:
 
 ```bash
-cd ~/data/projects/claude-remote/android && ./build.sh
+code --install-extension tetherline-0.5.0.vsix
 ```
+
+Reload VS Code. Tetherline starts its bridge, turns on live sync for every Claude tab, and adds a **Remote** item to the status bar. Tabs that were already open switch over after their current reply.
+
+Live sync needs macOS or Linux. On Windows, use VS Code with WSL.
+
+### 2. Phone
+
+- **Android app:** download `tetherline-<version>.apk` from the release, open it on the phone and allow the install. It keeps the connection alive in the background, notifies you when Claude needs you, and supports voice and the camera.
+- **Web app:** open the computer's address (for example `http://10.0.0.5:8765`) in any phone browser and add it to your home screen. There is also a hosted copy at **https://deep-zspace.github.io/tetherline/** that can drive several computers at once, as long as they're served over HTTPS (see below).
+
+### 3. Pair
+
+In VS Code, click **Remote** → **Pair a phone**. In the app, enter the address and the 6-digit code. Each phone gets its own key, and you can revoke keys under **Remote** → **Paired devices**.
+
+## Use it from anywhere
+
+The simplest secure setup is [Tailscale](https://tailscale.com) (free for personal use). Install it on the computer and the phone, sign both into the same account, and pair using the computer's Tailscale address (`100.x.y.z:8765`). Traffic is end-to-end encrypted with WireGuard and never exposed to the internet.
+
+For HTTPS, which the hosted web app and browser voice input need, let Tailscale put a certificate in front of the bridge:
+
 ```bash
-adb install -r ~/data/projects/claude-remote/android/ClaudeRemote.apk
+tailscale serve --bg 8765
 ```
 
-**Pair:** in VS Code, click **Remote** → **Pair a phone**. In the app, enter the address and the 6-digit code, or scan the QR code with the phone's camera app. A browser works too: open the address and enter the code.
+Then pair with `https://<computer>.<tailnet>.ts.net`, and set `tetherline.publicUrl` to that address so the pairing screen shows it.
 
-**From anywhere:** use the Tailscale address (install Tailscale on the phone, same tailnet). On the same Wi-Fi, the LAN address works. If the phone can't connect, the laptop's firewall may be blocking port 8765:
+To keep the bridge off your LAN entirely, set `tetherline.host` to the computer's Tailscale IP.
 
-```bash
-sudo ufw allow from 10.0.0.0/24 to any port 8765 proto tcp
-```
+Sign-in over the public internet, without Tailscale, is planned. See [docs/internet-access.md](docs/internet-access.md).
 
 ## Security
 
-- **Per-device keys.** Pairing exchanges a one-time 6-digit code (valid 5 minutes, single use, limited guesses, rate limited per IP) for a random 256-bit key unique to that phone. Only its SHA-256 hash is stored (`~/.claude-remote/config.json`, mode 600). Revoke devices in VS Code (**Remote** → **Paired devices**) or from the phone's settings; a revoked device is disconnected immediately.
-- **Failed auth is rate limited** (30 failures per 10 minutes per IP, then blocked).
-- **Local only:** the VS Code panel's key and the hook endpoint only work from this computer. The tap and window socket (`~/.claude-remote/bridge.sock`) is owner-only and also needs a secret.
-- **Strict page policy:** CSP, `nosniff`, `no-referrer`. All Claude output is escaped before rendering.
-- **Bypass permissions** mode is refused unless you enable `claudeRemote.allowBypassPermissions`.
-- **Traffic is plain HTTP;** use Tailscale (WireGuard-encrypted) when you're not on a network you trust. To keep the bridge off your LAN entirely, set `claudeRemote.host` to your Tailscale IP.
+- **Pairing:** one-time 6-digit codes (5 minutes, single use, limited guesses, rate limited) are exchanged for a random 256-bit key per device. Only the key's SHA-256 is stored, in `~/.tetherline/config.json` (mode 600).
+- **Failed sign-ins:** 30 per 10 minutes per IP, then that IP is blocked.
+- **Local-only parts:** the hook endpoint, the VS Code panel's key and the tap socket only work from the computer itself. The socket also lives in an owner-only folder and needs a secret.
+- **Bypass permissions** is refused unless you enable `tetherline.allowBypassPermissions`.
+- **Web page hardening:** strict CSP, `nosniff` and `no-referrer`. Everything Claude prints is escaped.
 
-## Settings
+Details are in [docs/architecture.md](docs/architecture.md). To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
-| Setting | Default | |
-|---|---|---|
-| `claudeRemote.port` | 8765 | |
-| `claudeRemote.host` | 0.0.0.0 | e.g. your Tailscale IP to keep the bridge off the LAN |
-| `claudeRemote.idleMinutes` | 30 | Bridge-run sessions stop their process when idle (they resume on your next message) |
-| `claudeRemote.claudePath` | auto | `claude` used for bridge-run sessions |
-| `claudeRemote.publicUrl` | | e.g. `https://box.tailnet.ts.net` from `tailscale serve`; also enables browser voice |
-| `claudeRemote.allowBypassPermissions` | false | |
-| `claudeRemote.desktopNotifications` | true | Show phone-session approvals in VS Code too |
-| `claudeRemote.holdMinutes` | 55 | Terminal sessions in Away mode: how long they wait for the phone |
+## Build from source
 
-## Development
+No dependencies and no build step for the extension and web app. They're plain JavaScript on Node built-ins.
 
-- `extension/`: the VS Code extension. `bridge/` holds the server, tap, auth and the socket server; `web/` is the phone UI. Plain JavaScript, no dependencies, no build step.
-- `android/`: a native WebView shell (voice, notifications, background connection, photo picker, QR deep links). `./build.sh` builds it with the SDK command-line tools only (no Gradle).
-- `test/sync-e2e.js`: an end-to-end test that drives the real `claude` through the tap like the VS Code extension does, and checks messages, approvals in both directions, mode, effort, context and interrupt from a phone client.
-- Run the bridge without VS Code: `node extension/bridge/standalone.js --pair` prints a pairing code.
+```bash
+scripts/package-extension.sh                     # dist/tetherline-<version>.vsix
+```
+```bash
+android/build.sh                                 # android/Tetherline.apk (JDK 17 + Android SDK 35, no Gradle)
+```
+```bash
+scripts/build-web.sh                             # dist/web, the hosted web app
+```
+```bash
+node --test test/unit.test.js                    # unit and bridge tests
+```
+```bash
+node extension/bridge/standalone.js --pair       # run the bridge without VS Code
+```
+
+The end-to-end tests in `test/*-e2e.js` drive a real `claude` through the tap. See the header of each file.
+
+| Path | |
+|---|---|
+| `extension/` | VS Code extension: `extension.js` (activation, live sync, pairing UI) |
+| `extension/bridge/` | Bridge server, process tap, auth, WebSocket, transcripts, agents |
+| `extension/web/` | The phone UI, served by the bridge, bundled in the Android app and hosted on Pages |
+| `android/` | Native Android shell: WebView, voice, notifications, background service, camera |
+| `docs/` | Architecture, internet access plan, release process |
+
+## Project status and contributing
+
+Tetherline is young and changing fast. Issues and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Releases are cut from tags; see [docs/releasing.md](docs/releasing.md).
+
+## Not affiliated with Anthropic
+
+Tetherline is an independent open-source project, released under the [MIT license](LICENSE). It is **not affiliated with, endorsed by or sponsored by Anthropic**. Claude and Claude Code are trademarks of Anthropic, PBC, and are used here only to say what Tetherline works with.
+
+Tetherline does not include, modify or redistribute Claude Code. It runs the Claude Code you already have installed, through the extension's documented `claudeCode.claudeProcessWrapper` setting, with your existing sign-in or provider. It does not offer or proxy a Claude login. You are responsible for following the terms of your Claude Code license and model provider.

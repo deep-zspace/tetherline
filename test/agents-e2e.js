@@ -4,7 +4,7 @@ const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
-const HOME = process.env.CLAUDE_REMOTE_HOME, BRIDGE = process.env.BRIDGE, CWD = process.env.CWD;
+const HOME = process.env.TETHERLINE_HOME, BRIDGE = process.env.BRIDGE, CWD = process.env.CWD;
 const CLAUDE = process.env.CLAUDE_BIN || path.join(process.env.HOME, '.local/bin/claude');
 const TAP = path.join(__dirname, '..', 'extension', 'bridge', 'tap.js');
 const token = JSON.parse(fs.readFileSync(path.join(HOME, 'config.json'), 'utf8')).localToken;

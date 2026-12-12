@@ -1,4 +1,8 @@
-android/build/
-*.vsix
-android/ClaudeRemote.apk
 android/assets/app/
+android/build/
+android/*.idsig
+android/Tetherline.apk
+dist/
+*.jks
+*.keystore
+*.vsix

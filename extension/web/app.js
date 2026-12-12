@@ -1,8 +1,8 @@
 'use strict';
-/* Claude Remote phone app. Plain JS, no build step. */
+/* Tetherline phone app. Plain JS, no build step. */
 
 const $ = s => document.querySelector(s);
-const NATIVE = window.ClaudeRemoteNative || null;     // injected by the Android app
+const NATIVE = window.TetherlineNative || null;     // injected by the Android app
 if (/[?&]embed=1/.test(location.search)) document.documentElement.classList.add('embed');
 
 // ================================================================== icons (one consistent stroke set)
@@ -64,8 +64,10 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, v); } catch { /* private mode */ } },
   del(k) { try { localStorage.removeItem(k); } catch { /* ignore */ } },
 };
-// Served by a bridge (browser) vs bundled in the Android app (file://).
-const SAME_ORIGIN = /^https?:$/.test(location.protocol);
+// Served by a bridge (browser) vs bundled in the Android app (file://) or hosted on its own
+// (GitHub Pages build, marked with <meta name="tetherline-hosted">): then every computer is remote.
+const HOSTED = !!document.querySelector('meta[name="tetherline-hosted"]');
+const SAME_ORIGIN = /^https?:$/.test(location.protocol) && !HOSTED;
 
 // ================================================================== theme
 function applyTheme() {
@@ -112,7 +114,7 @@ function rt(id) { let r = RT.get(id); if (!r) { r = { es: null, state: null, rec
 function normalizeBase(input) {
   let b = String(input || '').trim();
   if (!b) return null;
-  if (!/^https?:\/\//i.test(b)) b = 'http://' + b;
+  if (!/^https?:\/\//i.test(b)) b = (location.protocol === 'https:' ? 'https://' : 'http://') + b;
   try {
     const u = new URL(b);
     if (!u.hostname) return null;
@@ -266,7 +268,7 @@ class LiveSocket {
     const base = this.h.base || location.origin;
     const url = base.replace(/^http/, 'ws') + '/api/ws' + (this.on.watchQuery ? this.on.watchQuery() : '');
     let ws;
-    try { ws = new WebSocket(url, ['claude-remote', 'cr.' + this.h.token]); } catch { this.fails++; return this.retry(); }
+    try { ws = new WebSocket(url, ['tetherline', 'cr.' + this.h.token]); } catch { this.fails++; return this.retry(); }
     this.ws = ws;
     let opened = false;
     ws.onopen = () => { opened = true; this.fails = 0; this.delay = 800; this.on.open && this.on.open(); this.lastMsg = Date.now(); };
@@ -1066,7 +1068,7 @@ async function resolve(hostId, id, body, card) {
 function notify(title, body) {
   if (NATIVE && NATIVE.notify) { NATIVE.notify(title, String(body || '').slice(0, 240)); return; }
   try { navigator.vibrate && navigator.vibrate([60, 50, 60]); } catch { /* ignore */ }
-  if (document.hidden && 'Notification' in window && Notification.permission === 'granted') { try { new Notification(title, { body, tag: 'claude-remote' }); } catch { /* ignore */ } }
+  if (document.hidden && 'Notification' in window && Notification.permission === 'granted') { try { new Notification(title, { body, tag: 'tetherline' }); } catch { /* ignore */ } }
 }
 
 function alertPending(h, p) {
@@ -1405,7 +1407,7 @@ async function openSettings() {
       list.appendChild(row);
     }
     const add = document.createElement('div'); add.className = 'opt-row';
-    add.innerHTML = `<span class="ico">${icon('plus')}</span><div class="main"><b>Add a computer</b><small>Pair another machine running Claude Remote</small></div>`;
+    add.innerHTML = `<span class="ico">${icon('plus')}</span><div class="main"><b>Add a computer</b><small>Pair another machine running Tetherline</small></div>`;
     add.onclick = () => { closeSheet(); S.addMode = true; show('setup'); };
     list.appendChild(add);
   });
@@ -1632,6 +1634,11 @@ function init() {
     const base = useAddr ? normalizeBase($('#pair-addr').value) : '';
     if (useAddr && !base) { $('#pair-err').textContent = 'Enter the computer address shown in VS Code.'; return; }
     if (d.length !== 6) { $('#pair-err').textContent = 'Enter the 6-digit code from VS Code.'; return; }
+    if (base && location.protocol === 'https:' && base.startsWith('http:')) {
+      // Browsers block http:// requests from an https:// page (mixed content).
+      $('#pair-err').textContent = 'This web app is served over HTTPS, so it can only reach computers over HTTPS (for example `tailscale serve`). Or open the http:// address directly.';
+      return;
+    }
     $('#pair-btn').disabled = true;
     try {
       if (useAddr) store.set('cr.lastAddr', $('#pair-addr').value.trim());

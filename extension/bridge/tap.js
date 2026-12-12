@@ -1,11 +1,11 @@
 'use strict';
-// Claude Remote process tap.
+// Tetherline process tap.
 //
 // Installed as the official Claude Code VS Code extension's `claudeCode.claudeProcessWrapper`
-// (through the tiny `claude-remote-wrap` shell script). The extension runs:
+// (through the tiny `tetherline-wrap` shell script). The extension runs:
 //     <wrapper> <real claude binary> <cli flags...>
 // We spawn the real binary and sit on its stdio, forwarding every byte both ways, unchanged.
-// While doing so we mirror the stream-json traffic to the Claude Remote bridge over a private
+// While doing so we mirror the stream-json traffic to the Tetherline bridge over a private
 // Unix socket, and let the bridge inject into the SAME process:
 //   * user messages from the phone (the CLI echoes them with --replay-user-messages, so the
 //     VS Code chat shows them live)
@@ -26,14 +26,14 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 
-const HOME = process.env.CLAUDE_REMOTE_HOME || path.join(os.homedir(), '.claude-remote');
+const HOME = process.env.TETHERLINE_HOME || path.join(os.homedir(), '.tetherline');
 /** Unix socket paths are limited to ~104 bytes: fall back to a short per-user path when needed. */
 function socketPath(home) {
   const p = path.join(home, 'bridge.sock');
   if (Buffer.byteLength(p) < 100) return p;
   const uid = typeof process.getuid === 'function' ? process.getuid() : 'u';
   const h = require('crypto').createHash('sha256').update(home).digest('hex').slice(0, 10);
-  return path.join(os.tmpdir(), `claude-remote-${uid}`, `${h}.sock`);
+  return path.join(os.tmpdir(), `tetherline-${uid}`, `${h}.sock`);
 }
 
 /** The socket's directory must be ours and private, or another local user could impersonate the bridge. */
@@ -46,7 +46,7 @@ function socketDirSafe(sock) {
   } catch { return false; }
 }
 const SOCK = socketPath(HOME);
-const OUR_PREFIX = 'claude-remote-';
+const OUR_PREFIX = 'tetherline-';
 
 const argv = process.argv.slice(2);
 let bin = argv[0];
@@ -55,12 +55,12 @@ let args = argv.slice(1);
 // If the extension found no bundled binary it passes flags only; fall back to `claude` on PATH.
 if (!bin || bin.startsWith('-')) { args = argv; bin = findClaude(); }
 
-// A process wrapper the user had before Claude Remote (e.g. a sandbox): we run Claude through it.
-const CHAIN = process.env.CLAUDE_REMOTE_CHAIN || '';
+// A process wrapper the user had before Tetherline (e.g. a sandbox): we run Claude through it.
+const CHAIN = process.env.TETHERLINE_CHAIN || '';
 const env = { ...process.env };
 delete env.ELECTRON_RUN_AS_NODE;
-delete env.CLAUDE_REMOTE_HOME;
-delete env.CLAUDE_REMOTE_CHAIN;
+delete env.TETHERLINE_HOME;
+delete env.TETHERLINE_CHAIN;
 
 function findClaude() {
   for (const c of [path.join(os.homedir(), '.local', 'bin', 'claude'), '/usr/local/bin/claude', '/opt/homebrew/bin/claude', '/usr/bin/claude']) {
@@ -87,7 +87,7 @@ function effectiveArgs() {
 
 const eff = effectiveArgs();
 const isChat = argValue(eff, '--input-format') === 'stream-json' && argValue(eff, '--output-format') === 'stream-json';
-const isProbe = env.CLAUDE_CODE_CONFIG_PROBE === '1' || env.CLAUDE_CODE_SAFE_MODE === '1' || env.CLAUDE_REMOTE_OWNED === '1';
+const isProbe = env.CLAUDE_CODE_CONFIG_PROBE === '1' || env.CLAUDE_CODE_SAFE_MODE === '1' || env.TETHERLINE_OWNED === '1';
 
 function forwardSignals(child) {
   for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP', 'SIGQUIT']) {
@@ -106,7 +106,7 @@ function runTap(onSpawned) {
   const child = CHAIN ? spawn(CHAIN, [bin, ...args], { stdio: ['pipe', 'pipe', 'pipe'], env }) : spawn(bin, args, { stdio: ['pipe', 'pipe', 'pipe'], env });
   onSpawned();
   forwardSignals(child);
-  child.on('error', err => { process.stderr.write(`claude-remote-wrap: failed to start ${bin}: ${err.message}\n`); process.exit(127); });
+  child.on('error', err => { process.stderr.write(`tetherline-wrap: failed to start ${bin}: ${err.message}\n`); process.exit(127); });
 
   const state = {
     sessionId: argValue(eff, '--resume') || argValue(eff, '--session-id') || null,
@@ -387,7 +387,7 @@ class BridgeLink {
 function passthrough() {
   const child = CHAIN ? spawn(CHAIN, [bin, ...args], { stdio: 'inherit', env }) : spawn(bin, args, { stdio: 'inherit', env });
   forwardSignals(child);
-  child.on('error', err => { process.stderr.write(`claude-remote-wrap: failed to start ${bin}: ${err.message}\n`); process.exit(127); });
+  child.on('error', err => { process.stderr.write(`tetherline-wrap: failed to start ${bin}: ${err.message}\n`); process.exit(127); });
   child.on('exit', exitLike);
 }
 
@@ -397,7 +397,7 @@ if (!isChat || isProbe) {
   let started = false;
   try { runTap(() => { started = true; }); }
   catch (e) {
-    process.stderr.write(`claude-remote-wrap: tap failed (${e && e.message}); running Claude directly\n`);
+    process.stderr.write(`tetherline-wrap: tap failed (${e && e.message}); running Claude directly\n`);
     if (!started) passthrough();
   }
 }

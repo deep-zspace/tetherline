@@ -7,7 +7,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const WRAPPER = path.join(process.env.CLAUDE_REMOTE_HOME || path.join(os.homedir(), '.claude-remote'), 'bin', 'claude-remote-wrap');
+const WRAPPER = path.join(process.env.TETHERLINE_HOME || path.join(os.homedir(), '.tetherline'), 'bin', 'tetherline-wrap');
 const roots = process.platform === 'darwin' ? [path.join(os.homedir(), 'Library', 'Application Support')]
   : process.platform === 'win32' ? [process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming')]
   : [process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config')];
@@ -22,5 +22,5 @@ for (const r of roots) for (const prod of products) {
   if (!re.test(text)) continue;
   let next = text.replace(re, '');
   next = next.replace(/,(\s*})\s*$/, '$1');   // drop a trailing comma left behind
-  try { fs.writeFileSync(file + '.claude-remote.bak', text); fs.writeFileSync(file, next); } catch { /* ignore */ }
+  try { fs.writeFileSync(file + '.tetherline.bak', text); fs.writeFileSync(file, next); } catch { /* ignore */ }
 }

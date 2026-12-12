@@ -1,4 +1,4 @@
-package dev.clauderemote;
+package dev.tetherline;
 
 import android.Manifest;
 import android.app.Activity;
@@ -38,13 +38,13 @@ import org.json.JSONObject;
 import java.util.ArrayList;
 
 /**
- * Claude Remote for Android: a thin native shell around the bridge's phone UI.
+ * Tetherline for Android: a thin native shell around the bridge's phone UI.
  * Adds what a browser page can't do well: native voice input, notifications while
  * the app is in the background, QR deep-link pairing and a back button that
  * navigates inside the app.
  */
 public class MainActivity extends Activity {
-    static final String CHANNEL = "claude-remote";
+    static final String CHANNEL = "tetherline";
     static final int REQ_VOICE = 41;
     static final int REQ_FILE = 42;
     private ValueCallback<Uri[]> fileCallback;
@@ -68,7 +68,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        prefs = getSharedPreferences("claude-remote", MODE_PRIVATE);
+        prefs = getSharedPreferences("tetherline", MODE_PRIVATE);
         createChannel();
 
         web = new WebView(this);
@@ -93,8 +93,8 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
-        s.setUserAgentString(s.getUserAgentString() + " ClaudeRemoteAndroid/0.4");
-        web.addJavascriptInterface(new Bridge(), "ClaudeRemoteNative");
+        s.setUserAgentString(s.getUserAgentString() + " TetherlineAndroid/0.4");
+        web.addJavascriptInterface(new Bridge(), "TetherlineNative");
         web.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
@@ -105,9 +105,9 @@ public class MainActivity extends Activity {
                 cameraUri = null;
                 try {
                     android.content.ContentValues v = new android.content.ContentValues();
-                    v.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, "claude-remote-" + System.currentTimeMillis() + ".jpg");
+                    v.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, "tetherline-" + System.currentTimeMillis() + ".jpg");
                     v.put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
-                    if (Build.VERSION.SDK_INT >= 29) v.put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Claude Remote");
+                    if (Build.VERSION.SDK_INT >= 29) v.put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Tetherline");
                     cameraUri = getContentResolver().insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
                     if (cameraUri != null) {
                         cam = new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
@@ -137,7 +137,7 @@ public class MainActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
                 Uri u = req.getUrl();
-                if ("clauderemote".equals(u.getScheme())) { handlePairUri(u); return true; }
+                if ("tetherline".equals(u.getScheme())) { handlePairUri(u); return true; }
                 if (u.toString().startsWith("file:///android_asset/")) return false;
                 // Links in Claude's messages open in the real browser.
                 try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (ActivityNotFoundException ignored) { }
@@ -166,7 +166,7 @@ public class MainActivity extends Activity {
     boolean handleIntent(Intent intent) {
         if (intent == null || intent.getData() == null) return false;
         Uri u = intent.getData();
-        if ("clauderemote".equals(u.getScheme())) { handlePairUri(u); return true; }
+        if ("tetherline".equals(u.getScheme())) { handlePairUri(u); return true; }
         return false;
     }
 
@@ -248,7 +248,7 @@ public class MainActivity extends Activity {
 
     void styleSystemBars() {
         boolean dark = darkBars;
-        int bg = dark ? Color.parseColor("#1f1e1d") : Color.parseColor("#faf9f5");
+        int bg = dark ? Color.parseColor("#14171b") : Color.parseColor("#f6f8fa");
         getWindow().getDecorView().setBackgroundColor(bg);
         if (web != null) web.setBackgroundColor(bg);
         if (root != null) root.setBackgroundColor(bg);
@@ -317,7 +317,7 @@ public class MainActivity extends Activity {
         ch.enableVibration(true);
         nm.createNotificationChannel(ch);
         NotificationChannel bg = new NotificationChannel(KeepAliveService.CHANNEL, "Background connection", NotificationManager.IMPORTANCE_MIN);
-        bg.setDescription("Keeps Claude Remote connected while it's in the background");
+        bg.setDescription("Keeps Tetherline connected while it's in the background");
         nm.createNotificationChannel(bg);
     }
 
@@ -334,7 +334,7 @@ public class MainActivity extends Activity {
                 .setContentIntent(pi)
                 .setAutoCancel(true)
                 .setCategory(Notification.CATEGORY_MESSAGE)
-                .setColor(Color.parseColor("#d97757"));
+                .setColor(Color.parseColor("#1f9e8f"));
         try { ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).notify(NOTIF_ID, b.build()); } catch (SecurityException ignored) { }
     }
 

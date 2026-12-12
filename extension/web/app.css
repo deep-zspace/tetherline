@@ -1,14 +1,14 @@
-/* Claude Remote: warm, quiet, phone-first. Light and dark follow the system. */
+/* Tetherline: warm, quiet, phone-first. Light and dark follow the system. */
 /* Dark by default; light and "follow the system" are options in Settings. */
 :root {
-  --bg: #1f1e1d; --surface: #2a2927; --surface2: #34332f; --sunken: #252422;
-  --line: #3a3935; --line2: #4a4945;
-  --fg: #f5f4ef; --fg2: #dedcd3; --dim: #a6a39a; --faint: #78766f;
-  --accent: #d97757; --accent-ink: #e8906f; --accent-soft: #4a3229;
+  --bg: #14171b; --surface: #1c2026; --surface2: #262b32; --sunken: #181b20;
+  --line: #2b3138; --line2: #3a424b;
+  --fg: #eef1f4; --fg2: #d3d9df; --dim: #98a2ad; --faint: #6b7581;
+  --accent: #1f9e8f; --accent-ink: #5fd3c3; --accent-soft: #15383a;
   --ok: #8cc792; --ok-soft: #26382a; --bad: #ef8a80; --bad-soft: #472826; --warn: #e3b25e; --warn-soft: #463a24; --info: #8bb4e6;
-  --code-bg: #181817; --diff-del: #4a2522; --diff-add: #1f3a24; --plan-bg: #23324a; --plan-fg: #9cc2f0;
+  --code-bg: #101316; --diff-del: #4a2522; --diff-add: #1f3a24; --plan-bg: #23324a; --plan-fg: #9cc2f0;
   --shadow: 0 1px 2px rgba(0,0,0,.3), 0 8px 28px rgba(0,0,0,.35);
-  --frame-bg: radial-gradient(1200px 600px at 50% -10%, #2f2d2a 0%, #1c1b19 70%);
+  --frame-bg: radial-gradient(1200px 600px at 50% -10%, #222932 0%, #121519 70%);
   --r: 18px;
   --mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace;
   --sans: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -16,26 +16,26 @@
   color-scheme: dark;
 }
 html[data-theme="light"] {
-  --bg: #faf9f5; --surface: #ffffff; --surface2: #f0eee6; --sunken: #f3f1ea;
-  --line: #e6e3d8; --line2: #d9d5c7;
-  --fg: #141413; --fg2: #3d3d3a; --dim: #73726c; --faint: #a3a198;
-  --accent: #d97757; --accent-ink: #c6613f; --accent-soft: #f6e3da;
+  --bg: #f6f8fa; --surface: #ffffff; --surface2: #edf1f4; --sunken: #f0f3f6;
+  --line: #dfe5ea; --line2: #cfd7de;
+  --fg: #11161b; --fg2: #38424c; --dim: #64707c; --faint: #98a3ae;
+  --accent: #13897c; --accent-ink: #0f7368; --accent-soft: #d9f0ec;
   --ok: #3f7d4a; --ok-soft: #e3efe2; --bad: #b8433a; --bad-soft: #f6e0dd; --warn: #a86b12; --warn-soft: #f7ecd7; --info: #3c6fa8;
-  --code-bg: #f3f1ea; --diff-del: #fbe5e2; --diff-add: #e3f2e1; --plan-bg: #e3ebf6; --plan-fg: #2f5d90;
-  --shadow: 0 1px 2px rgba(20,20,19,.04), 0 6px 24px rgba(20,20,19,.06);
-  --frame-bg: radial-gradient(1200px 600px at 50% -10%, #efe9dc 0%, #e4ddcd 60%, #d8d0bd 100%);
+  --code-bg: #f0f3f6; --diff-del: #fbe5e2; --diff-add: #e3f2e1; --plan-bg: #e3ebf6; --plan-fg: #2f5d90;
+  --shadow: 0 1px 2px rgba(17,22,27,.04), 0 6px 24px rgba(17,22,27,.06);
+  --frame-bg: radial-gradient(1200px 600px at 50% -10%, #e8eef2 0%, #dde5ea 60%, #cfd9df 100%);
   color-scheme: light;
 }
 @media (prefers-color-scheme: light) {
   html[data-theme="system"] {
-  --bg: #faf9f5; --surface: #ffffff; --surface2: #f0eee6; --sunken: #f3f1ea;
-  --line: #e6e3d8; --line2: #d9d5c7;
-  --fg: #141413; --fg2: #3d3d3a; --dim: #73726c; --faint: #a3a198;
-  --accent: #d97757; --accent-ink: #c6613f; --accent-soft: #f6e3da;
+  --bg: #f6f8fa; --surface: #ffffff; --surface2: #edf1f4; --sunken: #f0f3f6;
+  --line: #dfe5ea; --line2: #cfd7de;
+  --fg: #11161b; --fg2: #38424c; --dim: #64707c; --faint: #98a3ae;
+  --accent: #13897c; --accent-ink: #0f7368; --accent-soft: #d9f0ec;
   --ok: #3f7d4a; --ok-soft: #e3efe2; --bad: #b8433a; --bad-soft: #f6e0dd; --warn: #a86b12; --warn-soft: #f7ecd7; --info: #3c6fa8;
-  --code-bg: #f3f1ea; --diff-del: #fbe5e2; --diff-add: #e3f2e1; --plan-bg: #e3ebf6; --plan-fg: #2f5d90;
-  --shadow: 0 1px 2px rgba(20,20,19,.04), 0 6px 24px rgba(20,20,19,.06);
-  --frame-bg: radial-gradient(1200px 600px at 50% -10%, #efe9dc 0%, #e4ddcd 60%, #d8d0bd 100%);
+  --code-bg: #f0f3f6; --diff-del: #fbe5e2; --diff-add: #e3f2e1; --plan-bg: #e3ebf6; --plan-fg: #2f5d90;
+  --shadow: 0 1px 2px rgba(17,22,27,.04), 0 6px 24px rgba(17,22,27,.06);
+  --frame-bg: radial-gradient(1200px 600px at 50% -10%, #e8eef2 0%, #dde5ea 60%, #cfd9df 100%);
   color-scheme: light;
   }
 }

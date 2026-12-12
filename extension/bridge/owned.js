@@ -46,7 +46,7 @@ class OwnedSession extends EventEmitter {
     if (o.allowBypass) args.push('--allow-dangerously-skip-permissions');
     const env = {};
     for (const [k, v] of Object.entries(process.env)) if (!SESSION_ENV.test(k)) env[k] = v;
-    env.CLAUDE_REMOTE_OWNED = '1';   // our hooks ignore this process (it is driven directly)
+    env.TETHERLINE_OWNED = '1';   // our hooks ignore this process (it is driven directly)
     (o.log || (() => {}))(`owned: ${o.claudePath} ${args.join(' ')} (cwd ${this.cwd})`);
     this.proc = spawn(o.claudePath, args, { cwd: this.cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
 
@@ -122,7 +122,7 @@ class OwnedSession extends EventEmitter {
         const req = m.request || {};
         if (req.subtype === 'can_use_tool') { this.emit('permission', m.request_id, req); return; }
         // Anything else (hook callbacks, SDK MCP servers) we don't host.
-        this.respondError(m.request_id, `unsupported by Claude Remote: ${req.subtype}`);
+        this.respondError(m.request_id, `unsupported by Tetherline: ${req.subtype}`);
         return;
       }
       case 'control_cancel_request':

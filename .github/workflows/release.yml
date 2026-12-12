@@ -1,0 +1,78 @@
+name: Release
+
+# Push a tag like v0.5.0 (matching extension/package.json) to publish a release:
+# GitHub Release with the .vsix and the signed APK, plus the VS Code Marketplace and Open VSX
+# when their tokens are configured as repository secrets (VSCE_PAT, OVSX_PAT).
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Check the tag matches the version
+        run: |
+          VER=$(node -p "require('./extension/package.json').version")
+          [ "v$VER" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME does not match package.json version $VER"; exit 1; }
+          echo "VER=$VER" >> "$GITHUB_ENV"
+
+      - name: Tests
+        run: node --test test/unit.test.js
+
+      - name: Package the VS Code extension
+        run: scripts/package-extension.sh
+
+      - name: Build the Android APK
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" > /dev/null
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            export KEYSTORE="$RUNNER_TEMP/release.jks"
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 is not set; the APK is signed with a throwaway debug key"
+            unset KS_PASS KS_ALIAS
+          fi
+          android/build.sh
+          mkdir -p dist && cp android/Tetherline.apk "dist/tetherline-$VER.apk"
+          rm -f "$RUNNER_TEMP/release.jks"
+
+      - name: Checksums
+        run: cd dist && sha256sum *.vsix *.apk > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - name: GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.vsix dist/*.apk dist/SHA256SUMS.txt \
+            --title "Tetherline $VER" --generate-notes --verify-tag
+
+      - name: Publish to the VS Code Marketplace
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: |
+          if [ -z "$VSCE_PAT" ]; then echo "VSCE_PAT not set; skipping"; exit 0; fi
+          npx --yes @vscode/vsce@3 publish --packagePath dist/tetherline-$VER.vsix
+
+      - name: Publish to Open VSX
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          if [ -z "$OVSX_PAT" ]; then echo "OVSX_PAT not set; skipping"; exit 0; fi
+          npx --yes ovsx@0 publish dist/tetherline-$VER.vsix -p "$OVSX_PAT"

@@ -1,5 +1,5 @@
 'use strict';
-// Claude Remote bridge.
+// Tetherline bridge.
 //
 // Sessions come from three places, all controlled the same way from the phone:
 //   vscode    a Claude tab in VS Code, reached through its process tap (claudeProcessWrapper).
@@ -288,7 +288,7 @@ class Bridge extends EventEmitter {
     const url = new URL(req.url, 'http://x');
     if (url.pathname !== '/api/ws') return WS.reject(socket, 400);
     const ip = clean(req.socket.remoteAddress);
-    // The key rides in the subprotocol header ("claude-remote, cr.<key>"), never in the URL.
+    // The key rides in the subprotocol header ("tetherline, cr.<key>"; apps before 0.5 send "claude-remote"), never in the URL.
     const protos = String(req.headers['sec-websocket-protocol'] || '').split(',').map(x => x.trim());
     const tokProto = protos.find(x => x.startsWith('cr.'));
     const who = tokProto ? this.auth.check(tokProto.slice(3), ip, isLoopback(req.socket.remoteAddress)) : null;
@@ -297,7 +297,7 @@ class Bridge extends EventEmitter {
       this.auth.failed(ip);
       return WS.reject(socket, 401);
     }
-    const ws = WS.accept(req, socket, 'claude-remote');
+    const ws = WS.accept(req, socket, protos.includes('tetherline') ? 'tetherline' : 'claude-remote');
     if (!ws) return;
     const c = {
       transport: 'ws',
@@ -886,7 +886,7 @@ class Bridge extends EventEmitter {
         return null;
       case 'PreToolUse': {
         s.state = 'running';
-        if (s.stopRequested) { s.stopRequested = false; this.broadcastState(); return { continue: false, stopReason: 'Stopped from phone (Claude Remote)' }; }
+        if (s.stopRequested) { s.stopRequested = false; this.broadcastState(); return { continue: false, stopReason: 'Stopped from phone (Tetherline)' }; }
         if (ev.tool_name === 'AskUserQuestion' && route) {
           return this.hookHold('question', id, this.permissionFields(ev), res, d => ({
             hookSpecificOutput: d.behavior === 'allow'
@@ -962,9 +962,9 @@ class Bridge extends EventEmitter {
     const p = url.pathname;
 
     if (p === '/hook' && req.method === 'POST') {
-      if (!isLoopback(req.socket.remoteAddress) || !eq(req.headers['x-claude-remote'] || '', this.auth.hookToken)) return this.json(res, 403, { error: 'forbidden' });
+      if (!isLoopback(req.socket.remoteAddress) || !eq(req.headers['x-tetherline'] || '', this.auth.hookToken)) return this.json(res, 403, { error: 'forbidden' });
       const ev = await this.readBody(req, 32 * 1024 * 1024);
-      const out = req.headers['x-claude-remote-owned'] === '1' ? null : await this.onHook(ev, res);
+      const out = req.headers['x-tetherline-owned'] === '1' ? null : await this.onHook(ev, res);
       if (res.destroyed) return;
       if (out) this.json(res, 200, out); else { res.writeHead(200); res.end(); }
       return;
@@ -973,7 +973,7 @@ class Bridge extends EventEmitter {
     if (p.startsWith('/api/')) {
       res.cors = true;
       if (req.method === 'OPTIONS') { res.writeHead(204, { ...CORS, ...SECURITY_HEADERS }); res.end(); return; }
-      if (p === '/api/ping') return this.json(res, 200, { ok: true, app: 'claude-remote', version: 2 });
+      if (p === '/api/ping') return this.json(res, 200, { ok: true, app: 'tetherline', version: 2 });
       const ip = clean(req.socket.remoteAddress);
       if (p === '/api/pair' && req.method === 'POST') {
         const b = await this.readBody(req, 4096);

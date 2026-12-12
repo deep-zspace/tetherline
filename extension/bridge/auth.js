@@ -1,5 +1,5 @@
 'use strict';
-// Authentication for Claude Remote.
+// Authentication for Tetherline.
 //
 //  * Each paired phone/browser gets its own random 256-bit device token. Only its SHA-256 is
 //    stored, so the config file never contains a usable credential. Devices can be revoked
@@ -15,7 +15,21 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 
-const HOME = process.env.CLAUDE_REMOTE_HOME || path.join(os.homedir(), '.claude-remote');
+const HOME = process.env.TETHERLINE_HOME || path.join(os.homedir(), '.tetherline');
+migrateLegacyHome();
+
+/** Before 0.5 the project was called Claude Remote and kept its data in ~/.claude-remote.
+ *  Copy the paired devices and keys over once, so existing phones stay paired. */
+function migrateLegacyHome() {
+  if (process.env.TETHERLINE_HOME) return;
+  const old = path.join(os.homedir(), '.claude-remote');
+  try {
+    if (fs.existsSync(path.join(HOME, 'config.json')) || !fs.existsSync(path.join(old, 'config.json'))) return;
+    fs.mkdirSync(HOME, { recursive: true, mode: 0o700 });
+    fs.copyFileSync(path.join(old, 'config.json'), path.join(HOME, 'config.json'));
+    fs.chmodSync(path.join(HOME, 'config.json'), 0o600);
+  } catch { /* start fresh */ }
+}
 const CONFIG = path.join(HOME, 'config.json');
 
 /** Unix socket paths are limited to ~104 bytes: fall back to a short per-user path when needed. */
@@ -24,7 +38,7 @@ function socketPath(home) {
   if (Buffer.byteLength(p) < 100) return p;
   const uid = typeof process.getuid === 'function' ? process.getuid() : 'u';
   const h = require('crypto').createHash('sha256').update(home).digest('hex').slice(0, 10);
-  return path.join(os.tmpdir(), `claude-remote-${uid}`, `${h}.sock`);
+  return path.join(os.tmpdir(), `tetherline-${uid}`, `${h}.sock`);
 }
 
 /** The socket's directory must be ours and private, or another local user could impersonate the bridge. */

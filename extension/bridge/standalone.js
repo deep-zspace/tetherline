@@ -22,7 +22,7 @@ if (args.includes('--install-hooks')) { hooks.install(port, b.hookToken); consol
 b.hookStatus = () => hooks.status(port, b.hookToken);
 b.on('paired', d => console.log(`paired: ${d.name}`));
 b.start().then(() => {
-  console.log(`Claude Remote bridge on http://${host}:${port}  (claude: ${b.claudePath})`);
+  console.log(`Tetherline bridge on http://${host}:${port}  (claude: ${b.claudePath})`);
   const addrs = [];
   for (const [name, list] of Object.entries(os.networkInterfaces())) for (const a of list || []) if (a.family === 'IPv4' && !a.internal && !/^(docker|br-|veth)/.test(name)) addrs.push(`${a.address}:${port}`);
   if (host === '0.0.0.0' && addrs.length) console.log(`  reachable at: ${addrs.join(', ')}`);

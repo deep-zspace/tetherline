@@ -1,10 +1,28 @@
 {
-  "name": "claude-remote",
-  "displayName": "Claude Remote",
-  "description": "Control Claude Code from your phone, on any provider (Bedrock, Vertex, API). Live-synced with the Claude Code VS Code panel: messages, approvals, plans, model, effort, mode, slash commands and voice.",
-  "version": "0.4.1",
-  "publisher": "local",
+  "name": "tetherline",
+  "displayName": "Tetherline",
+  "description": "Phone remote for Claude Code. Live-synced with the Claude Code VS Code panel on any provider (Bedrock, Vertex, API): messages, approvals, plans, agents, model, effort, modes and slash commands. Not affiliated with Anthropic.",
+  "version": "0.5.0",
+  "publisher": "tetherline",
+  "author": {
+    "name": "Deep Kotadiya",
+    "url": "https://github.com/deep-zspace"
+  },
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/deep-zspace/tetherline.git"
+  },
+  "homepage": "https://github.com/deep-zspace/tetherline#readme",
+  "bugs": {
+    "url": "https://github.com/deep-zspace/tetherline/issues"
+  },
+  "qna": "https://github.com/deep-zspace/tetherline/discussions",
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#14171b",
+    "theme": "dark"
+  },
   "engines": {
     "vscode": "^1.85.0"
   },
@@ -13,14 +31,18 @@
     "AI"
   ],
   "keywords": [
-    "claude",
     "claude code",
     "remote",
-    "bedrock",
     "phone",
-    "android"
+    "mobile",
+    "bedrock",
+    "vertex",
+    "android",
+    "agent"
   ],
-  "icon": "media/icon.png",
+  "extensionKind": [
+    "workspace"
+  ],
   "main": "./extension.js",
   "activationEvents": [
     "onStartupFinished"
@@ -28,116 +50,116 @@
   "contributes": {
     "commands": [
       {
-        "command": "claudeRemote.menu",
-        "title": "Claude Remote: Menu"
+        "command": "tetherline.menu",
+        "title": "Tetherline: Menu"
       },
       {
-        "command": "claudeRemote.showPairing",
-        "title": "Claude Remote: Pair Phone"
+        "command": "tetherline.showPairing",
+        "title": "Tetherline: Pair Phone"
       },
       {
-        "command": "claudeRemote.openPanel",
-        "title": "Claude Remote: Open Panel"
+        "command": "tetherline.openPanel",
+        "title": "Tetherline: Open Panel"
       },
       {
-        "command": "claudeRemote.manageDevices",
-        "title": "Claude Remote: Paired Devices"
+        "command": "tetherline.manageDevices",
+        "title": "Tetherline: Paired Devices"
       },
       {
-        "command": "claudeRemote.installHooks",
-        "title": "Claude Remote: Mirror Terminal Sessions (Install Hooks)"
+        "command": "tetherline.installHooks",
+        "title": "Tetherline: Mirror Terminal Sessions (Install Hooks)"
       },
       {
-        "command": "claudeRemote.uninstallHooks",
-        "title": "Claude Remote: Stop Mirroring Terminal Sessions (Remove Hooks)"
+        "command": "tetherline.uninstallHooks",
+        "title": "Tetherline: Stop Mirroring Terminal Sessions (Remove Hooks)"
       },
       {
-        "command": "claudeRemote.toggleAway",
-        "title": "Claude Remote: Toggle Away Mode (Terminal Sessions)"
+        "command": "tetherline.toggleAway",
+        "title": "Tetherline: Toggle Away Mode (Terminal Sessions)"
       },
       {
-        "command": "claudeRemote.openInBrowser",
-        "title": "Claude Remote: Open in Browser"
+        "command": "tetherline.openInBrowser",
+        "title": "Tetherline: Open in Browser"
       },
       {
-        "command": "claudeRemote.start",
-        "title": "Claude Remote: Start Bridge"
+        "command": "tetherline.start",
+        "title": "Tetherline: Start Bridge"
       },
       {
-        "command": "claudeRemote.stop",
-        "title": "Claude Remote: Stop Bridge"
+        "command": "tetherline.stop",
+        "title": "Tetherline: Stop Bridge"
       },
       {
-        "command": "claudeRemote.showLog",
-        "title": "Claude Remote: Show Log"
+        "command": "tetherline.showLog",
+        "title": "Tetherline: Show Log"
       }
     ],
     "keybindings": [
       {
-        "command": "claudeRemote.openPanel",
+        "command": "tetherline.openPanel",
         "key": "ctrl+alt+r",
         "mac": "cmd+alt+r"
       }
     ],
     "configuration": {
-      "title": "Claude Remote",
+      "title": "Tetherline",
       "properties": {
-        "claudeRemote.port": {
+        "tetherline.port": {
           "type": "number",
           "default": 8765,
           "description": "Port of the bridge server. Re-install the hooks after changing it.",
           "scope": "machine"
         },
-        "claudeRemote.host": {
+        "tetherline.host": {
           "type": "string",
           "default": "0.0.0.0",
           "description": "Interface to listen on. Use your Tailscale IP to expose it only on your tailnet, or 127.0.0.1 with a tunnel.",
           "scope": "machine"
         },
-        "claudeRemote.autoStart": {
+        "tetherline.autoStart": {
           "type": "boolean",
           "default": true,
           "description": "Start the bridge when VS Code starts.",
           "scope": "machine"
         },
-        "claudeRemote.claudePath": {
+        "tetherline.claudePath": {
           "type": "string",
           "default": "claude",
           "description": "Path to the claude CLI, used when the phone starts a session in a folder no VS Code window has open.",
           "scope": "machine"
         },
-        "claudeRemote.holdMinutes": {
+        "tetherline.holdMinutes": {
           "type": "number",
           "default": 55,
           "description": "Terminal sessions in Away mode: how long a session waits for your phone before giving control back. Max 58."
         },
-        "claudeRemote.idleMinutes": {
+        "tetherline.idleMinutes": {
           "type": "number",
           "default": 30,
           "description": "Phone-controlled sessions shut their claude process down after this many idle minutes (they resume automatically on your next message)."
         },
-        "claudeRemote.allowBypassPermissions": {
+        "tetherline.allowBypassPermissions": {
           "type": "boolean",
           "default": false,
           "description": "Offer 'Bypass permissions' mode on the phone for sessions it controls.",
           "scope": "machine"
         },
-        "claudeRemote.publicUrl": {
+        "tetherline.publicUrl": {
           "type": "string",
           "default": "",
           "description": "Optional public base URL (e.g. https://my-box.tailnet.ts.net from `tailscale serve`, or a Cloudflare tunnel) to show on the pairing screen.",
           "scope": "machine"
         },
-        "claudeRemote.desktopNotifications": {
+        "tetherline.desktopNotifications": {
           "type": "boolean",
           "default": true,
           "description": "Also show remote approvals as VS Code notifications, so you can answer at whichever device you're at."
         },
-        "claudeRemote.liveSync": {
+        "tetherline.liveSync": {
           "type": "boolean",
           "default": true,
           "scope": "machine",
-          "markdownDescription": "Keep every Claude tab live-synced with your phone. Leave this on. Turning it off stops Claude Remote from reapplying `claudeCode.claudeProcessWrapper` (clear that setting yourself afterwards)."
+          "markdownDescription": "Keep every Claude tab live-synced with your phone. Leave this on. Turning it off stops Tetherline from reapplying `claudeCode.claudeProcessWrapper` (clear that setting yourself afterwards)."
         }
       }
     }

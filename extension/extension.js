@@ -12,14 +12,14 @@ const hooks = require('./bridge/hooks');
 const { loadConfig, HOME, socketPath } = require('./bridge/auth');
 
 const BIN_DIR = path.join(HOME, 'bin');
-const WRAPPER = path.join(BIN_DIR, 'claude-remote-wrap');
+const WRAPPER = path.join(BIN_DIR, 'tetherline-wrap');
 const TAP = path.join(BIN_DIR, 'tap.js');
 const SOCK = socketPath(HOME);
 const CLAUDE_EXT_SETTING = 'claudeProcessWrapper';
 
 let ctx, bridge = null, status, out, retryTimer, pairingPanel, panel, windowLink = null, remoteState = null, pollTimer = null;
 
-function cfg() { return vscode.workspace.getConfiguration('claudeRemote'); }
+function cfg() { return vscode.workspace.getConfiguration('tetherline'); }
 function port() { return bridge && bridge.port ? bridge.port : cfg().get('port', 8765); }
 function log(msg) { out.appendLine(`[${new Date().toLocaleTimeString()}] ${msg}`); }
 function folders() { return (vscode.workspace.workspaceFolders || []).filter(f => f.uri.scheme === 'file').map(f => f.uri.fsPath); }
@@ -27,29 +27,29 @@ function folders() { return (vscode.workspace.workspaceFolders || []).filter(f =
 // =================================================================== activation
 async function activate(context) {
   ctx = context;
-  out = vscode.window.createOutputChannel('Claude Remote');
+  out = vscode.window.createOutputChannel('Tetherline');
   status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
-  status.command = 'claudeRemote.menu';
+  status.command = 'tetherline.menu';
   status.show();
   context.subscriptions.push(out, status);
 
   const reg = (id, fn) => context.subscriptions.push(vscode.commands.registerCommand(id, fn));
-  reg('claudeRemote.menu', menu);
-  reg('claudeRemote.showPairing', showPairing);
-  reg('claudeRemote.openPanel', openPanel);
-  reg('claudeRemote.manageDevices', manageDevices);
-  reg('claudeRemote.toggleAway', toggleAway);
-  reg('claudeRemote.installHooks', installHooks);
-  reg('claudeRemote.uninstallHooks', uninstallHooks);
-  reg('claudeRemote.openInBrowser', () => vscode.env.openExternal(vscode.Uri.parse(`http://127.0.0.1:${port()}/#token=${encodeURIComponent(loadConfig().localToken)}`)));
-  reg('claudeRemote.start', async () => { await ctx.globalState.update('bridgeStopped', false); startServer(true); });
-  reg('claudeRemote.stop', async () => { await ctx.globalState.update('bridgeStopped', true); await stopServer(); vscode.window.showInformationMessage('Claude Remote stopped. Start it again from the Remote menu.'); });
-  reg('claudeRemote.showLog', () => out.show());
+  reg('tetherline.menu', menu);
+  reg('tetherline.showPairing', showPairing);
+  reg('tetherline.openPanel', openPanel);
+  reg('tetherline.manageDevices', manageDevices);
+  reg('tetherline.toggleAway', toggleAway);
+  reg('tetherline.installHooks', installHooks);
+  reg('tetherline.uninstallHooks', uninstallHooks);
+  reg('tetherline.openInBrowser', () => vscode.env.openExternal(vscode.Uri.parse(`http://127.0.0.1:${port()}/#token=${encodeURIComponent(loadConfig().localToken)}`)));
+  reg('tetherline.start', async () => { await ctx.globalState.update('bridgeStopped', false); startServer(true); });
+  reg('tetherline.stop', async () => { await ctx.globalState.update('bridgeStopped', true); await stopServer(); vscode.window.showInformationMessage('Tetherline stopped. Start it again from the Remote menu.'); });
+  reg('tetherline.showLog', () => out.show());
 
   context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => announceFolders()));
   context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(e => {
-    if (e.affectsConfiguration('claudeRemote.port') || e.affectsConfiguration('claudeRemote.host') || e.affectsConfiguration('claudeRemote.allowBypassPermissions')) {
-      vscode.window.showInformationMessage('Claude Remote: restart the bridge to apply the change.', 'Restart').then(a => { if (a === 'Restart') stopServer().then(() => startServer(true)); });
+    if (e.affectsConfiguration('tetherline.port') || e.affectsConfiguration('tetherline.host') || e.affectsConfiguration('tetherline.allowBypassPermissions')) {
+      vscode.window.showInformationMessage('Tetherline: restart the bridge to apply the change.', 'Restart').then(a => { if (a === 'Restart') stopServer().then(() => startServer(true)); });
     }
     if (e.affectsConfiguration('claudeCode.' + CLAUDE_EXT_SETTING)) { ensureSync().catch(err => log(`sync: ${err.message}`)); render(); }
   }));
@@ -82,16 +82,16 @@ function installWrapperFiles() {
   const chain = ctx.globalState.get('chainWrapper') || '';
   writeAtomic(TAP, fs.readFileSync(path.join(ctx.extensionPath, 'bridge', 'tap.js')), 0o600);
   const script = `#!/bin/sh
-# Claude Remote process wrapper, installed by the Claude Remote VS Code extension.
+# Tetherline process wrapper, installed by the Tetherline VS Code extension.
 # The Claude Code extension runs: <this script> <claude binary> <flags...>
-# We run Claude through the Claude Remote tap so your phone can drive the same session.
+# We run Claude through the Tetherline tap so your phone can drive the same session.
 # If anything is missing, Claude runs exactly as it would without us.
 TAP=${shQuote(TAP)}
 NODE=${shQuote(nodeRuntime())}
-${chain ? `CLAUDE_REMOTE_CHAIN=${shQuote(chain)}; export CLAUDE_REMOTE_CHAIN` : ''}
+${chain ? `TETHERLINE_CHAIN=${shQuote(chain)}; export TETHERLINE_CHAIN` : ''}
 if [ -f "$TAP" ] && [ -x "$NODE" ]; then ELECTRON_RUN_AS_NODE=1 exec "$NODE" "$TAP" "$@"; fi
 if [ -f "$TAP" ] && command -v node >/dev/null 2>&1; then exec node "$TAP" "$@"; fi
-${chain ? 'exec "$CLAUDE_REMOTE_CHAIN" "$@"' : 'exec "$@"'}
+${chain ? 'exec "$TETHERLINE_CHAIN" "$@"' : 'exec "$@"'}
 `;
   writeAtomic(WRAPPER, script, 0o700);
 }
@@ -110,7 +110,7 @@ function syncStatus() {
   return 'other';
 }
 
-/** Live sync is always on: every Claude tab runs through the Claude Remote wrapper. */
+/** Live sync is always on: every Claude tab runs through the Tetherline wrapper. */
 async function ensureSync() {
   if (!vscode.extensions.getExtension('anthropic.claude-code')) return;
   if (process.platform === 'win32') {
@@ -122,9 +122,11 @@ async function ensureSync() {
   const st = syncStatus();
   if (st === 'on') return;
   if (st === 'other') {
-    // Keep the user's own wrapper working: Claude Remote runs Claude through it.
+    // Keep the user's own wrapper working: Tetherline runs Claude through it.
     const prev = String(vscode.workspace.getConfiguration('claudeCode').get(CLAUDE_EXT_SETTING) || '');
-    if (prev && prev !== WRAPPER) { await ctx.globalState.update('chainWrapper', prev); log(`chaining your existing Claude process wrapper: ${prev}`); }
+    // The pre-0.5 Claude Remote wrapper is our own old copy, never a wrapper to chain.
+    const legacy = path.basename(prev) === 'claude-remote-wrap';
+    if (prev && prev !== WRAPPER && !legacy) { await ctx.globalState.update('chainWrapper', prev); log(`chaining your existing Claude process wrapper: ${prev}`); }
   }
   try { installWrapperFiles(); } catch (e) { log(`could not install the wrapper: ${e.message}`); return; }
   await vscode.workspace.getConfiguration('claudeCode').update(CLAUDE_EXT_SETTING, WRAPPER, vscode.ConfigurationTarget.Global);
@@ -132,7 +134,7 @@ async function ensureSync() {
   render();
   if (!ctx.globalState.get('syncAnnounced')) {
     await ctx.globalState.update('syncAnnounced', true);
-    const a = await vscode.window.showInformationMessage('Claude Remote is on: every Claude tab is now live-synced with your phone. Tabs that were already open switch over after their current reply.', 'Pair phone');
+    const a = await vscode.window.showInformationMessage('Tetherline is on: every Claude tab is now live-synced with your phone. Tabs that were already open switch over after their current reply.', 'Pair phone');
     if (a === 'Pair phone') showPairing();
   }
 }
@@ -186,7 +188,7 @@ function announceFolders() {
 
 // =================================================================== bridge server
 async function startServer(userAsked) {
-  if (bridge) { if (userAsked) vscode.window.showInformationMessage('Claude Remote is already running.'); return; }
+  if (bridge) { if (userAsked) vscode.window.showInformationMessage('Tetherline is already running.'); return; }
   clearTimeout(retryTimer);
   const b = new Bridge({
     port: port(),
@@ -212,7 +214,7 @@ async function startServer(userAsked) {
         log(`port ${cfg().get('port', 8765)} is used by another program`);
         if (userAsked || !ctx.globalState.get('portWarned')) {
           await ctx.globalState.update('portWarned', true);
-          vscode.window.showErrorMessage(`Claude Remote: port ${cfg().get('port', 8765)} is used by another program. Pick another port in Settings (claudeRemote.port).`);
+          vscode.window.showErrorMessage(`Tetherline: port ${cfg().get('port', 8765)} is used by another program. Pick another port in Settings (tetherline.port).`);
         }
         render();
         return;
@@ -225,7 +227,7 @@ async function startServer(userAsked) {
       retryTimer = setTimeout(() => { if (!ctx.globalState.get('bridgeStopped')) startServer(false); }, 15000);
     } else {
       log(`failed to start: ${e.message}`);
-      vscode.window.showErrorMessage(`Claude Remote could not start: ${e.message}`);
+      vscode.window.showErrorMessage(`Tetherline could not start: ${e.message}`);
     }
     render();
     return;
@@ -239,7 +241,7 @@ async function startServer(userAsked) {
   b.on('away', on => ctx.globalState.update('away', on));
   b.on('pending', p => notifyPending(p));
   b.on('paired', d => {
-    vscode.window.showInformationMessage(`Claude Remote: "${d.name}" is paired.`);
+    vscode.window.showInformationMessage(`Tetherline: "${d.name}" is paired.`);
     if (pairingPanel) pairingPanel.dispose();
   });
   render();
@@ -269,7 +271,7 @@ function api(method, p, body) {
 function pingBridge() {
   return new Promise(resolve => {
     const req = http.get({ host: '127.0.0.1', port: cfg().get('port', 8765), path: '/api/ping', timeout: 2000 }, res => {
-      let d = ''; res.on('data', c => d += c); res.on('end', () => { try { resolve(JSON.parse(d).app === 'claude-remote'); } catch { resolve(false); } });
+      let d = ''; res.on('data', c => d += c); res.on('end', () => { try { resolve(['tetherline', 'claude-remote'].includes(JSON.parse(d).app)); } catch { resolve(false); } });
     });
     req.on('error', () => resolve(false)); req.on('timeout', () => { req.destroy(); resolve(false); });
   });
@@ -290,14 +292,14 @@ function render() {
   const sync = syncStatus();
   if (!st) {
     status.text = '$(debug-disconnect) Remote';
-    status.tooltip = 'Claude Remote: bridge not running. Click for options.';
+    status.tooltip = 'Tetherline: bridge not running. Click for options.';
     status.backgroundColor = undefined;
     return;
   }
   const pending = st.pending.length;
   status.text = `$(${sync === 'on' ? 'broadcast' : 'radio-tower'}) Remote${st.phones ? ` · ${st.phones}📱` : ''}${pending ? ` · ${pending} waiting` : ''}`;
   status.tooltip = [
-    `Claude Remote${bridge ? '' : ' (hosted by another window)'}`,
+    `Tetherline${bridge ? '' : ' (hosted by another window)'}`,
     `Live sync with Claude tabs: ${sync === 'on' ? 'on' : 'reconnecting'}`,
     `Phones connected: ${st.phones}`,
     `Terminal sessions (hooks): ${st.hooks === 'current' ? 'mirrored' : 'not mirrored'}${st.away ? ', away mode on' : ''}`,
@@ -311,39 +313,39 @@ async function menu() {
   const sync = syncStatus();
   const hooked = st && st.hooks === 'current';
   const items = [
-    { label: '$(device-mobile) Pair a phone', detail: 'Shows a one-time code and QR code', cmd: 'claudeRemote.showPairing' },
-    { label: '$(layout-panel-right) Open the Claude Remote panel', detail: 'The phone app, inside VS Code', cmd: 'claudeRemote.openPanel' },
-    { label: '$(key) Paired devices…', detail: 'See and revoke phones', cmd: 'claudeRemote.manageDevices' },
-    { label: '$(terminal) ' + (hooked ? 'Stop mirroring terminal sessions' : 'Mirror terminal sessions too (hooks)'), detail: 'For `claude` running in a terminal', cmd: hooked ? 'claudeRemote.uninstallHooks' : 'claudeRemote.installHooks' },
-    ...(hooked ? [{ label: st.away ? '$(eye) Away mode off (terminal sessions)' : '$(eye-closed) Away mode on (terminal sessions)', cmd: 'claudeRemote.toggleAway' }] : []),
-    { label: '$(globe) Open in a browser', cmd: 'claudeRemote.openInBrowser' },
-    bridge ? { label: '$(debug-stop) Stop the bridge', cmd: 'claudeRemote.stop' } : { label: '$(play) Start the bridge', cmd: 'claudeRemote.start' },
-    { label: '$(output) Show log', cmd: 'claudeRemote.showLog' },
+    { label: '$(device-mobile) Pair a phone', detail: 'Shows a one-time code and QR code', cmd: 'tetherline.showPairing' },
+    { label: '$(layout-panel-right) Open the Tetherline panel', detail: 'The phone app, inside VS Code', cmd: 'tetherline.openPanel' },
+    { label: '$(key) Paired devices…', detail: 'See and revoke phones', cmd: 'tetherline.manageDevices' },
+    { label: '$(terminal) ' + (hooked ? 'Stop mirroring terminal sessions' : 'Mirror terminal sessions too (hooks)'), detail: 'For `claude` running in a terminal', cmd: hooked ? 'tetherline.uninstallHooks' : 'tetherline.installHooks' },
+    ...(hooked ? [{ label: st.away ? '$(eye) Away mode off (terminal sessions)' : '$(eye-closed) Away mode on (terminal sessions)', cmd: 'tetherline.toggleAway' }] : []),
+    { label: '$(globe) Open in a browser', cmd: 'tetherline.openInBrowser' },
+    bridge ? { label: '$(debug-stop) Stop the bridge', cmd: 'tetherline.stop' } : { label: '$(play) Start the bridge', cmd: 'tetherline.start' },
+    { label: '$(output) Show log', cmd: 'tetherline.showLog' },
   ];
-  const pick = await vscode.window.showQuickPick(items, { placeHolder: 'Claude Remote' });
+  const pick = await vscode.window.showQuickPick(items, { placeHolder: 'Tetherline' });
   if (pick) vscode.commands.executeCommand(pick.cmd);
 }
 
 async function toggleAway() {
   if (bridge) { bridge.setAway(!bridge.away); return; }
   try { const st = await api('GET', '/api/state'); await api('POST', '/api/away', { on: !st.away }); pollRemote(); }
-  catch (e) { vscode.window.showErrorMessage('Claude Remote: bridge not reachable: ' + e.message); }
+  catch (e) { vscode.window.showErrorMessage('Tetherline: bridge not reachable: ' + e.message); }
 }
 
 function installHooks() {
   try {
     hooks.install(port(), loadConfig().hookToken);
-    vscode.window.showInformationMessage('Claude Remote: terminal sessions are mirrored now (hooks added to ~/.claude/settings.json, backup saved next to it). Restart running terminal sessions.');
+    vscode.window.showInformationMessage('Tetherline: terminal sessions are mirrored now (hooks added to ~/.claude/settings.json, backup saved next to it). Restart running terminal sessions.');
     render();
-  } catch (e) { vscode.window.showErrorMessage('Claude Remote: ' + e.message); }
+  } catch (e) { vscode.window.showErrorMessage('Tetherline: ' + e.message); }
 }
 function uninstallHooks() {
-  try { hooks.uninstall(); vscode.window.showInformationMessage('Claude Remote: hooks removed.'); render(); }
-  catch (e) { vscode.window.showErrorMessage('Claude Remote: ' + e.message); }
+  try { hooks.uninstall(); vscode.window.showInformationMessage('Tetherline: hooks removed.'); render(); }
+  catch (e) { vscode.window.showErrorMessage('Tetherline: ' + e.message); }
 }
 
 async function manageDevices() {
-  if (!bridge) { vscode.window.showWarningMessage('Open this from the VS Code window that hosts the Claude Remote bridge.'); return; }
+  if (!bridge) { vscode.window.showWarningMessage('Open this from the VS Code window that hosts the Tetherline bridge.'); return; }
   const devices = bridge.auth.devices();
   const fmt = t => t ? new Date(t).toLocaleString() : 'never';
   const items = devices.map(d => ({ label: `$(device-mobile) ${d.name}`, description: d.lastIp || '', detail: `Paired ${fmt(d.created)} · last seen ${fmt(d.lastSeen)}`, id: d.id, name: d.name }));
@@ -381,7 +383,7 @@ async function openPanel() {
   const local = vscode.Uri.parse(`http://127.0.0.1:${port()}/?embed=1`);
   const ext = await vscode.env.asExternalUri(local);
   const src = `${ext.toString(true)}#token=${encodeURIComponent(loadConfig().localToken)}`;
-  panel = vscode.window.createWebviewPanel('claudeRemotePanel', 'Claude Remote', vscode.ViewColumn.Beside, { enableScripts: true, retainContextWhenHidden: true });
+  panel = vscode.window.createWebviewPanel('tetherlinePanel', 'Tetherline', vscode.ViewColumn.Beside, { enableScripts: true, retainContextWhenHidden: true });
   panel.onDidDispose(() => { panel = null; });
   const origin = `${ext.scheme}://${ext.authority}`;
   panel.webview.html = `<!doctype html><html><head><meta charset="utf-8">
@@ -416,7 +418,7 @@ function tailscaleName() {
 
 async function showPairing() {
   if (!bridge) {
-    vscode.window.showWarningMessage(remoteState ? 'Pair from the VS Code window that hosts the Claude Remote bridge.' : 'The Claude Remote bridge is not running.');
+    vscode.window.showWarningMessage(remoteState ? 'Pair from the VS Code window that hosts the Tetherline bridge.' : 'The Tetherline bridge is not running.');
     return;
   }
   const links = [];
@@ -428,7 +430,7 @@ async function showPairing() {
   if (!links.length) links.push({ label: 'This computer', base: `http://127.0.0.1:${port()}`, host: `127.0.0.1:${port()}` });
 
   if (pairingPanel) pairingPanel.dispose();
-  const panelRef = vscode.window.createWebviewPanel('claudeRemotePairing', 'Pair phone · Claude Remote', vscode.ViewColumn.Active, {
+  const panelRef = vscode.window.createWebviewPanel('tetherlinePairing', 'Pair phone · Tetherline', vscode.ViewColumn.Active, {
     enableScripts: true, localResourceRoots: [vscode.Uri.file(path.join(ctx.extensionPath, 'media'))],
   });
   pairingPanel = panelRef;
@@ -454,7 +456,7 @@ button{background:var(--vscode-button-background);color:var(--vscode-button-fore
 code{font-size:15px}
 </style></head><body>
 <h2>Pair a phone</h2>
-<p class="muted">In the Claude Remote app, enter the address and the code. Or scan a QR code with the phone's camera app.</p>
+<p class="muted">In the Tetherline app, enter the address and the code. Or scan a QR code with the phone's camera app.</p>
 <label>Address the phone can reach: <select id="sel">${links.map((l, i) => `<option value="${i}">${l.label}: ${l.host}</option>`).join('')}</select></label>
 <div class="row">
   <div class="box">
@@ -467,7 +469,7 @@ code{font-size:15px}
   <div class="card"><b>Android app</b><img id="qa" alt=""></div>
   <div class="card"><b>Any browser</b><img id="qw" alt=""></div>
 </div>
-<p class="muted">Codes are single use and expire in 5 minutes. Each paired phone gets its own key, which you can revoke any time under <b>Claude Remote: Paired Devices</b>. The Tailscale address works from anywhere; Wi-Fi works on the same network.</p>
+<p class="muted">Codes are single use and expire in 5 minutes. Each paired phone gets its own key, which you can revoke any time under <b>Tetherline: Paired Devices</b>. The Tailscale address works from anywhere; Wi-Fi works on the same network.</p>
 <script nonce="${nonce}" src="${qrSrc}"></script>
 <script nonce="${nonce}">
 const vscode = acquireVsCodeApi();
@@ -479,7 +481,7 @@ function draw(){
   document.getElementById('addr').textContent = l.host;
   if (!code) return;
   document.getElementById('code').textContent = code.slice(0,3) + ' ' + code.slice(3);
-  document.getElementById('qa').src = img('clauderemote://pair?u=' + encodeURIComponent(l.base) + '&c=' + code);
+  document.getElementById('qa').src = img('tetherline://pair?u=' + encodeURIComponent(l.base) + '&c=' + code);
   document.getElementById('qw').src = img(l.base + '/#pair=' + code);
 }
 function tick(){

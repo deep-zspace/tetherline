@@ -1,13 +1,13 @@
 'use strict';
 // End-to-end test of live sync: a fake "VS Code extension" drives the real claude CLI through
 // the real tap, while a "phone" uses the bridge HTTP API. Run with node (or VS Code's Electron
-// with ELECTRON_RUN_AS_NODE=1). Needs: CLAUDE_REMOTE_HOME, BRIDGE (http://127.0.0.1:port), CWD.
+// with ELECTRON_RUN_AS_NODE=1). Needs: TETHERLINE_HOME, BRIDGE (http://127.0.0.1:port), CWD.
 const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
 
-const HOME = process.env.CLAUDE_REMOTE_HOME;
+const HOME = process.env.TETHERLINE_HOME;
 const BRIDGE = process.env.BRIDGE;
 const CWD = process.env.CWD;
 const CLAUDE = process.env.CLAUDE_BIN || path.join(process.env.HOME, '.local/bin/claude');
@@ -120,7 +120,7 @@ async function stateOf(key) { const st = (await api('GET', '/api/state')).body; 
     const res1 = await waitFor(m => m.type === 'result', 120000, 'result 1');
     ok(!res1.is_error, 'turn finishes without error');
     ok(fs.existsSync(path.join(CWD, 'phone.txt')), 'the phone-approved file was written');
-    const leaked = seen.filter(m => m.type === 'control_response' && String(m.response.request_id).startsWith('claude-remote-'));
+    const leaked = seen.filter(m => m.type === 'control_response' && String(m.response.request_id).startsWith('tetherline-'));
     ok(leaked.length === 0, 'no bridge control responses leaked to VS Code');
     const echoed = seen.filter(m => m.type === 'control_response' && m.response.request_id === perm.request_id);
     ok(echoed.length === 0, 'the phone answer echo was not shown to VS Code');
@@ -169,7 +169,7 @@ async function stateOf(key) { const st = (await api('GET', '/api/state')).body; 
     ok(!!r3, 'phone Stop interrupts the turn (VS Code sees the result)');
   } catch (e) {
     ok(false, 'exception: ' + e.message);
-    console.log(stderr.split('\n').filter(l => /error|claude-remote/i.test(l)).slice(-10).join('\n'));
+    console.log(stderr.split('\n').filter(l => /error|tetherline/i.test(l)).slice(-10).join('\n'));
   } finally {
     ext.stdin.end();
     setTimeout(() => { try { ext.kill(); } catch { /* */ } console.log(failures ? `\n${failures} FAILED` : '\nALL PASSED'); process.exit(failures ? 1 : 0); }, 3000);
