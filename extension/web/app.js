@@ -1626,6 +1626,7 @@ function renderSetup() {
 
 function init() {
   document.querySelectorAll('[data-icon]').forEach(el => { el.innerHTML = icon(el.dataset.icon) + el.innerHTML; });
+  if (location.protocol === 'https:' && !SAME_ORIGIN) $('#pair-addr').placeholder = 'HTTPS address, e.g. https://pc.tailnet.ts.net';
   const code = $('#pair-code');
   code.addEventListener('input', () => { const d = code.value.replace(/\D/g, '').slice(0, 6); code.value = d.length > 3 ? d.slice(0, 3) + ' ' + d.slice(3) : d; $('#pair-err').textContent = ''; });
   const doPair = async () => {
