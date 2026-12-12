@@ -15,6 +15,7 @@ import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.net.Uri;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.VibrationEffect;
@@ -64,6 +65,9 @@ public class MainActivity extends Activity {
     private FrameLayout root;
     private SharedPreferences prefs;
     static volatile boolean foreground = false;
+    // Android's Wi-Fi power saving parks the radio between packets, adding ~250 ms to the first message
+    // after any pause. While Tetherline is on screen we ask for low-latency Wi-Fi; it's released on pause.
+    WifiManager.WifiLock wifiLock;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -250,6 +254,7 @@ public class MainActivity extends Activity {
         super.onResume();
         foreground = true;
         web.onResume();
+        acquireWifiLock();
         stopService(new Intent(this, KeepAliveService.class));
         ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).cancel(NOTIF_ID);
     }
@@ -258,6 +263,7 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         foreground = false;
+        releaseWifiLock();
         // Deliberately not pausing the WebView: it keeps the live connection so
         // approvals can notify you. The foreground service stops Android from
         // freezing the app while you're away.
@@ -269,8 +275,26 @@ public class MainActivity extends Activity {
         }
     }
 
+    void acquireWifiLock() {
+        try {
+            if (wifiLock == null) {
+                WifiManager wm = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+                if (wm == null) return;
+                int mode = Build.VERSION.SDK_INT >= 29 ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                wifiLock = wm.createWifiLock(mode, "tetherline:realtime");
+                wifiLock.setReferenceCounted(false);
+            }
+            if (!wifiLock.isHeld()) wifiLock.acquire();
+        } catch (Exception ignored) { /* best effort: without it the app still works, just with Wi-Fi naps */ }
+    }
+
+    void releaseWifiLock() {
+        try { if (wifiLock != null && wifiLock.isHeld()) wifiLock.release(); } catch (Exception ignored) { }
+    }
+
     @Override
     protected void onDestroy() {
+        releaseWifiLock();
         stopService(new Intent(this, KeepAliveService.class));
         super.onDestroy();
     }

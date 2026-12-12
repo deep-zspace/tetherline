@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.1
+
+- Android: while Tetherline is on screen it asks for low-latency Wi-Fi. Android's Wi-Fi power saving was adding
+  about 250 ms to the first message after every pause, so replies, approvals and taps now feel immediate.
+  Released automatically when you leave the app.
+- Relay: a failed GitHub sign-in now says why (GitHub's error code), e.g. a wrong client secret.
+
 ## 0.6.0
 
 - **Sign in with GitHub, use it from anywhere:** a self-hostable relay (Cloudflare Workers or Docker) forwards
