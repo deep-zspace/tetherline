@@ -248,7 +248,7 @@ public class MainActivity extends Activity {
 
     void styleSystemBars() {
         boolean dark = darkBars;
-        int bg = dark ? Color.parseColor("#14171b") : Color.parseColor("#f6f8fa");
+        int bg = dark ? Color.parseColor("#0b120f") : Color.parseColor("#f7faf8");
         getWindow().getDecorView().setBackgroundColor(bg);
         if (web != null) web.setBackgroundColor(bg);
         if (root != null) root.setBackgroundColor(bg);
@@ -334,7 +334,7 @@ public class MainActivity extends Activity {
                 .setContentIntent(pi)
                 .setAutoCancel(true)
                 .setCategory(Notification.CATEGORY_MESSAGE)
-                .setColor(Color.parseColor("#1f9e8f"));
+                .setColor(Color.parseColor("#f9bb1f"));
         try { ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).notify(NOTIF_ID, b.build()); } catch (SecurityException ignored) { }
     }
 
