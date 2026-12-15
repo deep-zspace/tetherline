@@ -187,8 +187,8 @@ function diffSplitHtml(rows) {
 /** Makes http(s) links in already-escaped text tappable (tool output, inputs). Nothing else becomes a link. */
 function linkify(escaped) {
   return String(escaped).replace(/https?:\/\/(?:(?!&quot;|&#39;|&lt;|&gt;)[^\s<>"'])+/g, m => {
-    const tail = /(?:[.,;:!?)\]]|&amp;)+$/.exec(m); const url = tail ? m.slice(0, -tail[0].length) : m;
-    return `<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>${tail ? tail[0] : ''}`;
+    const url = trimUrl(m);
+    return `<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>${m.slice(url.length)}`;
   });
 }
 /** A file the phone can preview (see features.js openPreview). */
@@ -245,7 +245,7 @@ function toolNode(b) {
   if ((b.name === 'Bash' && b.input && b.input.description) || b.name === 'TodoWrite' || b.name === 'ExitPlanMode') ta.classList.add('plain');
   const delta = editDelta(b.name, b.input);
   if (delta) el.querySelector('.meta').innerHTML = `${delta.add ? `<i class="a">+${delta.add}</i>` : ''}${delta.del ? `<i class="d">−${delta.del}</i>` : ''}`;
-  if (b.name === 'Artifact' && (!b.input || !b.input.action || b.input.action === 'publish')) {
+  if (b.name === 'Artifact' && (!b.input || ((!b.input.action || b.input.action === 'publish') && !b.input.asset))) {
     // A page Claude published: a card with its title and buttons, not the raw tool input.
     const i = b.input || {};
     const title = i.title || (i.file_path ? i.file_path.split('/').pop() : 'Artifact');
@@ -283,7 +283,8 @@ function fillToolResult(node, r) {
   const meta = node.querySelector('.meta');
   const art = body.querySelector('.art-card');
   if (art) {
-    const url = (/https:\/\/[^\s"'<>)]+/.exec(text) || [])[0];
+    // The published page's own link (claude.ai/…/artifact/…), not whatever other link the result mentions.
+    const url = (/https:\/\/claude\.ai\/(?:code\/)?artifact\/[\w-]+/.exec(text) || /https:\/\/[^\s"'<>)]+\/artifact\/[\w-]+/.exec(text) || [])[0];
     const a = art.querySelector('.art-open');
     if (url && !r.isError) { a.href = url.replace(/[.,;]+$/, ''); a.hidden = false; }
     if (r.isError) { const n = document.createElement('div'); n.className = 'tnote result err'; n.textContent = text.split('\n')[0]; body.appendChild(n); }
@@ -409,7 +410,7 @@ function agentNodeHtml(a, kids, depth) {
   const dur = a.usage && a.usage.duration_ms ? fmtDur(a.usage.duration_ms) : a.endedAt && a.startedAt ? fmtDur(a.endedAt - a.startedAt) : a.status === 'running' && a.startedAt ? fmtDur(Date.now() - a.startedAt) : '';
   const tok = a.usage && a.usage.total_tokens ? fmtTok(a.usage.total_tokens) + ' tok' : '';
   const key = a.toolUseId || a.id;
-  const card = `<button class="an ${st}${wf ? ' wf' : ''}" data-agent-key="${esc(key)}"><span class="node">${icon(wf ? 'tree' : 'bot')}</span><span class="an-main"><b>${esc(a.description || (wf ? 'Workflow' : 'Agent'))}</b><small>${esc([sub, dur, tok].filter(Boolean).join(' · '))}</small></span>${wf ? '' : icon('chevron', 'an-chev')}</button>`;
+  const card = `<button class="an ${st}${wf ? ' wf' : ''}" data-agent-key="${esc(key)}"><span class="node">${icon(wf ? 'tree' : 'bot')}</span><span class="an-main"><b>${esc(a.description || (wf ? 'Workflow' : 'Agent'))}</b>${a.activity ? `<span class="an-act">${esc(a.activity)}</span>` : ''}<small>${esc([sub, dur, tok].filter(Boolean).join(' · '))}</small></span>${wf ? '' : icon('chevron', 'an-chev')}</button>`;
   const sub2 = children.length ? `<ul class="tree">${children.sort((x, y) => (x.startedAt || 0) - (y.startedAt || 0)).map(c => `<li>${agentNodeHtml(c, kids, depth + 1)}</li>`).join('')}</ul>` : '';
   return card + sub2;
 }
@@ -418,9 +419,11 @@ function agentNodeHtml(a, kids, depth) {
 function agentMapHtml(list, session) {
   const { roots, kids, count } = agentTree(list);
   const running = list.filter(a => isAgentTask(a) && a.status === 'running').length;
-  const root = `<div class="an root ${session.state === 'running' ? 'run' : 'ok'}"><span class="node">${icon('sparkle')}</span><span class="an-main"><b>${esc(session.title || 'Main agent')}</b><small>${esc([session.model ? modelName(session.model) : null, 'orchestrator', running ? `${running} working` : null].filter(Boolean).join(' · '))}</small></span></div>`;
+  const root = `<div class="an root ${session.state === 'running' ? 'run' : 'ok'}"><span class="node">${icon('sparkle')}</span><span class="an-main"><b>${esc(cleanTitle(session.title) || 'Main agent')}</b><small>${esc([session.model ? modelName(session.model) : null, 'orchestrator', running ? `${running} working` : null].filter(Boolean).join(' · '))}</small></span></div>`;
   if (!count) return `<div class="amap">${root}<p class="sub amap-empty">No agents in this part of the conversation yet. They appear here as Claude starts them.</p></div>`;
-  return `<div class="amap">${root}<ul class="tree">${roots.sort((x, y) => (x.startedAt || 0) - (y.startedAt || 0)).map(a => `<li>${agentNodeHtml(a, kids, 1)}</li>`).join('')}</ul></div>`;
+  // What's running first, then the newest (like the graph); inside a workflow, start order.
+  const rank = a => (a.status === 'running' ? 1e15 : 0) + (a.lastActive || a.endedAt || a.startedAt || 0);
+  return `<div class="amap">${root}<ul class="tree">${roots.sort((x, y) => rank(y) - rank(x)).map(a => `<li>${agentNodeHtml(a, kids, 1)}</li>`).join('')}</ul></div>`;
 }
 
 document.addEventListener('click', e => {
@@ -444,7 +447,7 @@ function paintWorkflowStep(el) {
 }
 
 // ================================================================== agent map: graph view
-const NODE_W = 182, NODE_H = 60, GAP_X = 40, GAP_Y = 12, PAD = 20;
+const NODE_W = 236, NODE_H = 62, GAP_X = 44, GAP_Y = 12, PAD = 20, GRAPH_MAX = 24;
 const svgEsc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const clip = (s, n) => { s = String(s || ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
 
@@ -452,19 +455,29 @@ const clip = (s, n) => { s = String(s || ''); return s.length > n ? s.slice(0, n
 function layoutGraph(list, session) {
   const { roots, kids } = agentTree(list);
   const tasks = list.filter(a => !isAgentTask(a) && !isWorkflowTask(a));
-  const root = { root: true, description: session.title || 'Main agent', status: session.state === 'running' ? 'running' : 'completed', model: session.model };
-  const children = new Map([[root, [...roots, ...tasks]]]);
+  const root = { root: true, description: cleanTitle(session.title) || 'Main agent', status: session.state === 'running' ? 'running' : 'completed', model: session.model };
+  // A long session can have hundreds of agents: draw what's running plus the most recent, up to
+  // GRAPH_MAX boxes, and sum up the rest in one node (the list view and "Show earlier" have them all).
+  const size = n => 1 + (kids.get(n) || []).reduce((t, c) => t + size(c), 0);
+  const recent = a => (a.status === 'running' ? 1e15 : 0) + (a.lastActive || a.endedAt || a.startedAt || 0);
+  let top = [...roots, ...tasks].sort((a, b) => recent(b) - recent(a)), budget = GRAPH_MAX, hidden = 0;
+  const shown = [];
+  for (const a of top) { const n = size(a); if (budget - n >= 0 || a.status === 'running') { shown.push(a); budget -= n; } else hidden += n; }
+  if (hidden) shown.push({ summary: true, description: `${hidden} more earlier`, status: 'completed', startedAt: -1 });
+  const children = new Map([[root, shown]]);
   for (const [k, v] of kids) children.set(k, v);
   const nodes = [], edges = [];
   let leafY = 0;
   const place = (n, depth) => {
-    const ch = (children.get(n) || []).slice().sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0));
+    // The orchestrator's column lists what's running first, then the newest; deeper levels keep start order.
+    const ch = (children.get(n) || []).slice().sort((a, b) => (a.summary ? 1 : 0) - (b.summary ? 1 : 0) || (n.root ? recent(b) - recent(a) : (a.startedAt || 0) - (b.startedAt || 0)));
     const node = { n, x: PAD + depth * (NODE_W + GAP_X), y: 0, depth };
     nodes.push(node);
     if (!ch.length) { node.y = PAD + leafY; leafY += NODE_H + GAP_Y; }
     else {
       const placed = ch.map(c => place(c, depth + 1));
-      node.y = (placed[0].y + placed[placed.length - 1].y) / 2;
+      // The root sits level with its first (most active) child, so the map opens on the work happening now.
+      node.y = n.root ? placed[0].y : (placed[0].y + placed[placed.length - 1].y) / 2;
       for (const c of placed) edges.push({ from: node, to: c });
     }
     return node;
@@ -476,6 +489,7 @@ function layoutGraph(list, session) {
 }
 
 function nodeKind(a) {
+  if (a.summary) return { icon: 'history', hue: 'dim', sub: 'Open the list to see them' };
   if (a.root) return { icon: 'sparkle', hue: 'gold', sub: [a.model ? modelName(a.model) : null, 'orchestrator'].filter(Boolean).join(' · ') };
   if (isWorkflowTask(a)) return { icon: 'tree', hue: 'blue', sub: 'workflow' };
   if (!isAgentTask(a)) return { icon: a.taskType === 'local_bash' ? 'terminal' : 'eye', hue: 'orange', sub: TASK_TYPES[a.taskType] || a.taskType || 'task' };
@@ -491,14 +505,14 @@ function agentGraphSvg(list, session) {
     const a = g.n, k = nodeKind(a), st = a.root ? (a.status === 'running' ? 'run' : 'ok') : stOf(a);
     const dur = a.usage && a.usage.duration_ms ? fmtDur(a.usage.duration_ms) : a.endedAt && a.startedAt ? fmtDur(a.endedAt - a.startedAt) : a.status === 'running' && a.startedAt ? fmtDur(Date.now() - a.startedAt) : '';
     const tok = a.usage && a.usage.total_tokens ? fmtTok(a.usage.total_tokens) : '';
-    const key = a.root ? '' : (a.toolUseId || a.id);
+    const key = a.root ? '' : a.summary ? '__more' : (a.toolUseId || a.id);
     return `<g class="gn ${st}${a.root ? ' root' : ''}" style="--hue:var(--c-${k.hue})" transform="translate(${g.x},${g.y})"${key ? ` data-key="${svgEsc(key)}" data-task="${isAgentTask(a) || isWorkflowTask(a) ? '' : '1'}" tabindex="0" role="button"` : ''}>
       <rect class="gn-bg" width="${NODE_W}" height="${NODE_H}" rx="14"/>
       <rect class="gn-bar" x="0" y="10" width="3.5" height="${NODE_H - 20}" rx="2"/>
       <circle class="gn-ic" cx="27" cy="${NODE_H / 2}" r="15"/>
       <g transform="translate(19,${NODE_H / 2 - 8}) scale(.6667)" class="gn-icon">${ICON_PATHS[k.icon] || ''}</g>
-      <text class="gn-t" x="50" y="25">${svgEsc(clip(a.description || 'Agent', 22))}</text>
-      <text class="gn-s" x="50" y="43">${svgEsc(clip([k.sub, dur, tok].filter(Boolean).join(' · '), 30))}</text>
+      <text class="gn-t" x="50" y="26">${svgEsc(clip(a.description || 'Agent', 29))}</text>
+      <text class="gn-s${a.activity ? ' act' : ''}" x="50" y="44">${svgEsc(clip(a.activity || [k.sub, dur, tok].filter(Boolean).join(' · '), 36))}</text>
       ${st === 'run' ? `<circle class="gn-live" cx="${NODE_W - 13}" cy="13" r="4"/>` : st === 'err' ? `<circle class="gn-bad" cx="${NODE_W - 13}" cy="13" r="4"/>` : ''}
     </g>`;
   }).join('');
@@ -525,20 +539,32 @@ function agentGraphEl(list, session) {
   const fit = () => {
     const W = wrap.clientWidth || 340, H = wrap.clientHeight || 420;
     const whole = Math.min(1, W / width, H / height);
-    s = Math.max(whole, Math.min(1, .72));
+    s = Math.max(whole, .8);   // never smaller than readable
     if (s === whole) { tx = (W - width * s) / 2; ty = (H - height * s) / 2; }
-    else { tx = 8; const rootY = (layoutRootY || height / 2) * s; ty = Math.min(8, Math.max(H - height * s - 8, H / 2 - rootY - NODE_H * s / 2)); }
+    else {
+      // Start at the top, where the orchestrator and its running agents are. On a narrow phone keep the
+      // agents' column whole and let the orchestrator (its title is in the header) slide off to the left.
+      const col1Right = (PAD + NODE_W + GAP_X + NODE_W) * s;
+      tx = col1Right + 8 > W ? W - 8 - col1Right : 8;
+      ty = Math.min(8, Math.max(H - height * s - 8, 8 - (layoutRootY - PAD) * s));
+    }
     apply();
   };
   const zoomAt = (f, cx, cy) => { const ns = Math.min(2.5, Math.max(.25, s * f)); tx = cx - (cx - tx) * (ns / s); ty = cy - (cy - ty) * (ns / s); s = ns; apply(); };
   wrap.querySelector('.graph-tools').onclick = e => { const b = e.target.closest('[data-z]'); if (!b) return; const r = wrap.getBoundingClientRect(); if (b.dataset.z === 'fit') fit(); else zoomAt(b.dataset.z === 'in' ? 1.25 : .8, r.width / 2, r.height / 2); };
   // Pointer pan & pinch
-  const pts = new Map(); let last = null, moved = 0;
-  stage.addEventListener('pointerdown', e => { pts.set(e.pointerId, { x: e.clientX, y: e.clientY }); stage.setPointerCapture(e.pointerId); moved = 0; last = null; });
+  // A tap is a touch that ends close to where it started (fingers jitter a few pixels), quickly.
+  const pts = new Map(); let last = null, moved = 0, start = null;
+  stage.addEventListener('pointerdown', e => {
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    try { stage.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    if (pts.size === 1) { moved = 0; start = { x: e.clientX, y: e.clientY, t: Date.now() }; } else moved = 99;
+    last = null;
+  });
   stage.addEventListener('pointermove', e => {
     if (!pts.has(e.pointerId)) return;
     const prev = pts.get(e.pointerId); pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pts.size === 1) { tx += e.clientX - prev.x; ty += e.clientY - prev.y; moved += Math.abs(e.clientX - prev.x) + Math.abs(e.clientY - prev.y); apply(); }
+    if (pts.size === 1) { tx += e.clientX - prev.x; ty += e.clientY - prev.y; if (start) moved = Math.max(moved, Math.hypot(e.clientX - start.x, e.clientY - start.y)); apply(); }
     else if (pts.size === 2) {
       const [a, b] = [...pts.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y);
       const r = wrap.getBoundingClientRect();
@@ -547,15 +573,24 @@ function agentGraphEl(list, session) {
     }
   });
   const up = e => { pts.delete(e.pointerId); if (pts.size < 2) last = null; };
-  stage.addEventListener('pointerup', e => {
-    const was = moved; up(e);
-    if (was > 6) return;
-    const g = document.elementFromPoint(e.clientX, e.clientY);
-    const n = g && g.closest && g.closest('.gn[data-key]');
-    if (!n) return;
+  const openNode = n => {
+    if (n.dataset.key === '__more') { store.set('cr.mapView', 'list'); openAgentMap(true); return; }
     const a = (S.agents || []).find(x => (x.toolUseId || x.id) === n.dataset.key);
     if (n.dataset.task && a) showTaskOutput(a); else openAgent(n.dataset.key);
+  };
+  stage.addEventListener('pointerup', e => {
+    const was = moved, quick = start && Date.now() - start.t < 700; up(e);
+    if (was > 12 || !quick || pts.size) return;
+    // Find the node under the finger from the layout itself (works whatever element the touch landed on).
+    const g = document.elementFromPoint(e.clientX, e.clientY);
+    let n = g && g.closest && g.closest('.gn[data-key]');
+    if (!n) {
+      const r = stage.getBoundingClientRect(), x = (e.clientX - r.left - tx) / s, y = (e.clientY - r.top - ty) / s;
+      n = [...el.querySelectorAll('.gn[data-key]')].find(m => { const t = /translate\(([-\d.]+),([-\d.]+)\)/.exec(m.getAttribute('transform')); return t && x >= +t[1] && x <= +t[1] + NODE_W && y >= +t[2] && y <= +t[2] + NODE_H; });
+    }
+    if (n) openNode(n);
   });
+  el.addEventListener('keydown', e => { const n = e.target.closest && e.target.closest('.gn[data-key]'); if (n && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openNode(n); } });
   stage.addEventListener('pointercancel', up);
   stage.addEventListener('wheel', e => { e.preventDefault(); const r = wrap.getBoundingClientRect(); zoomAt(e.deltaY < 0 ? 1.12 : .89, e.clientX - r.left, e.clientY - r.top); }, { passive: false });
   requestAnimationFrame(fit);

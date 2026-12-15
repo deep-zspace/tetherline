@@ -143,6 +143,8 @@ public class MainActivity extends Activity {
                 Uri u = req.getUrl();
                 if ("tetherline".equals(u.getScheme())) { handleDeepLink(u); return true; }
                 if (u.toString().startsWith("file:///android_asset/")) return false;
+                // Frames (file previews use a sandboxed srcdoc frame) load their own content and never navigate away.
+                if (!req.isForMainFrame()) return !"about".equals(u.getScheme());
                 // Links in Claude's messages open in the real browser.
                 try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (ActivityNotFoundException ignored) { }
                 return true;

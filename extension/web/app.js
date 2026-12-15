@@ -271,14 +271,21 @@ async function pairHost(base, code) {
   connectHost(h);
   return h;
 }
-window.onNativePair = async (base, code) => {
-  try {
-    const c = normCode(code), b = normalizeBase(base);
-    if (!CODE_RE.test(c)) throw new Error('That pairing code is not valid. Get a new one in VS Code.');
-    if (!b) throw new Error("That address doesn't look right");
-    const h = await pairHost(b, c); S.addMode = false; toast(`Paired with ${h.name}`); show('home');
-  } catch (e) { toast(e.message, 'error'); }
-};
+/**
+ * A pairing link or QR code (tetherline://pair, #add=…) never pairs by itself: any web page can open
+ * such a link. It fills in the pair form, shows the address, and you tap Pair.
+ */
+function prefillPair(base, code) {
+  S.addMode = hasAny(); S.showPairForm = true;
+  show('setup');
+  $('#pair-addr').hidden = false;
+  $('#pair-addr').value = String(base || '').slice(0, 300);
+  $('#pair-code').value = normCode(code || '');
+  $('#pair-err').textContent = '';
+  $('#gh-note').hidden = false;
+  $('#gh-note').textContent = 'Check that this is your computer\'s address (the one VS Code shows), then tap Pair. Only pair computers you own.';
+}
+window.onNativePair = (base, code) => prefillPair(base, code);
 
 function clearFeedCache(hostId) {
   try {
@@ -1003,10 +1010,10 @@ function connectHost(h) {
       r.watching = S.hostId === h.id ? S.sid : null;
       // Relay computers keep the name their owner signed in with (the relay's device list).
       if (!h.relay && typeof d.host === 'string' && d.host && d.host !== h.name) { h.name = cleanName(d.host) || h.name; saveHosts(); }
-      if (h.relay) hostApi(h, 'GET', '/api/recent').then(x => { r.recent = (x && x.sessions) || []; if (S.view === 'home') renderHome(); }).catch(() => {});
+      if (h.relay) hostApi(h, 'GET', '/api/recent').then(x => { r.recent = cleanTitles((x && x.sessions) || []); if (S.view === 'home') renderHome(); }).catch(() => {});
       if (S.hostId === h.id && S.sid) openSession(h.id, S.sid, true);   // catch up on anything missed while offline
     },
-    state: d => { r.state = d; onState(h.id); },
+    state: d => { if (d && Array.isArray(d.sessions)) cleanTitles(d.sessions); r.state = d; onState(h.id); },
     entries: d => { if (mine(d)) addEntries(d.entries, true); },
     delta: d => { if (mine(d)) onDelta(d); },
     controls: d => { if (mine(d)) refreshControls(); },
@@ -1366,7 +1373,7 @@ function sessionRow(s) {
 }
 
 async function loadRecent() {
-  await Promise.all(HOSTS.map(async h => { try { rt(h.id).recent = (await hostApi(h, 'GET', '/api/recent')).sessions; } catch { /* offline */ } }));
+  await Promise.all(HOSTS.map(async h => { try { rt(h.id).recent = cleanTitles((await hostApi(h, 'GET', '/api/recent')).sessions); } catch { /* offline */ } }));
   if (S.view === 'home') renderHome();
 }
 
@@ -1843,7 +1850,7 @@ function openAgentMap(refresh) {
     b.querySelectorAll('.am-view button').forEach(x => { x.onclick = () => { store.set('cr.mapView', x.dataset.v); openAgentMap(true); }; });
     const body = b.querySelector('#am-body');
     if (view === 'graph') body.appendChild(agentGraphEl(list, s));
-    else body.innerHTML = agentMapHtml(list, s);
+    else { body.classList.add('am-list'); body.innerHTML = agentMapHtml(list, s); }
     if (S.agentsEarlier && !S.agentsAll) {
       const more = document.createElement('button'); more.className = 'btn soft wide'; more.style.marginTop = '12px';
       more.textContent = `Show ${S.agentsEarlier} earlier agent${S.agentsEarlier === 1 ? '' : 's'}`;
@@ -1879,7 +1886,8 @@ function openAgent(key, refresh) {
     const stopBtn = b.querySelector('#ag-stop');
     if (a.status === 'running' && a.live) { stopBtn.hidden = false; stopBtn.onclick = () => { stopBtn.disabled = true; stopTask(a); }; }
     b.querySelector('.sheet-back button').onclick = () => openAgentMap();
-    b.querySelector('#ag-sub').textContent = [statusLabel(a), a.subagentType, a.model ? modelName(a.model) : null, a.background ? 'background' : null, a.depth > 1 ? 'spawned by an agent' : 'spawned by the main agent', a.usage ? `${fmtTok(a.usage.total_tokens)} tokens · ${a.usage.tool_uses} tool uses · ${fmtDur(a.usage.duration_ms)}` : null, a.lastTool ? 'last: ' + a.lastTool : null].filter(Boolean).join(' · ');
+    b.querySelector('#ag-sub').textContent = [statusLabel(a), a.subagentType, a.model ? modelName(a.model) : null, a.background ? 'background' : null, a.depth > 1 ? 'spawned by an agent' : 'spawned by the main agent', a.usage ? [a.usage.total_tokens != null ? `${fmtTok(a.usage.total_tokens)} tokens` : null, a.usage.tool_uses != null ? `${a.usage.tool_uses} tool uses` : null, a.usage.duration_ms != null ? fmtDur(a.usage.duration_ms) : null].filter(Boolean).join(' · ') : null, a.lastTool ? 'last: ' + a.lastTool : null].filter(Boolean).join(' · ');
+    if (a.activity) { const act = document.createElement('p'); act.className = 'ag-act'; act.textContent = a.activity; b.querySelector('#ag-sub').after(act); }
     if (a.summary) b.querySelector('#ag-sum').innerHTML = md(a.summary);
     if (a.error) b.querySelector('#ag-sum').innerHTML += `<p class="err">${esc(a.error)}</p>`;
     const pr = b.querySelector('#ag-prompt');
@@ -2564,21 +2572,52 @@ window.onNativeVoice = text => {
 window.onNativeVoiceState = on => { if (voiceBtn) voiceBtn.classList.toggle('on', !!on); };
 
 // ================================================================== markdown (small and safe)
+/**
+ * Session titles without the IDE context VS Code puts before a prompt (<ide_opened_file>…, <ide_selection>…)
+ * or reminders. Older bridges send them raw, so the app cleans them too.
+ */
+function cleanTitle(t) {
+  const out = String(t || '')
+    .replace(/<(ide_[\w-]+|system-reminder|local-command-[\w-]+|command-[\w-]+)\b[^>]*>[\s\S]*?(?:<\/\1>|$)/g, ' ')
+    .replace(/<\/?[a-z][\w-]*[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  return out || null;
+}
+function cleanTitles(list) { for (const x of list || []) if (x && x.title) x.title = cleanTitle(x.title); return list || []; }
 const PREVIEW_EXT = /\.(html?|svg|md|markdown|png|jpe?g|gif|webp)$/i;
 const PREVIEW_PATH = /^(?:\.{0,2}\/)?[\w][\w.\/-]{0,200}\.(html?|svg|md|markdown|png|jpe?g|gif|webp)$/i;
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+/** Trailing punctuation isn't part of a URL; a ")" is only when the URL opened one (wiki/Mercury_(planet)). */
+function trimUrl(u) {
+  for (;;) {
+    const m = /(?:[.,;:!?\]]|&amp;|\))$/.exec(u);
+    if (!m) return u;
+    if (m[0] === ')' && (u.match(/\(/g) || []).length >= (u.match(/\)/g) || []).length) return u;
+    u = u.slice(0, -m[0].length);
+  }
+}
+/**
+ * Inline markdown on ALREADY-ESCAPED text. Every piece of HTML it makes (code, links, file links) is
+ * parked behind a placeholder before the next rule runs, so no rule can ever match inside the
+ * attributes another rule wrote. That is what keeps text from Claude or a tool from breaking out
+ * of an attribute (an injected onclick).
+ */
 function inline(s) {
-  const codes = [];
-  s = s.replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
+  const toks = [];
+  const park = html => { toks.push(html); return `\u0000${toks.length - 1}\u0000`; };
+  // A file name Claude mentions (`out/report.html`) opens a preview when tapped.
+  s = s.replace(/`([^`]+)`/g, (_, c) => park(PREVIEW_PATH.test(c) ? `<code class="pv-path" data-path="${c}">${c}</code>` : `<code>${c}</code>`));
+  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s"\u0000]+)\)/g, (_, t, u) => park(`<a href="${u}" target="_blank" rel="noopener noreferrer">${t}</a>`))
+    .replace(/\[([^\]]+)\]\(((?:\/|~\/|\.\.?\/)?[\w.~\/-][^)\s"\u0000]*)\)/g, (m, t, p) => {
+      // Local file links: tappable only when the app can preview them.
+      const can = PREVIEW_EXT.test(p) && !p.startsWith('~');
+      return park(can ? `<span class="flink" title="${p}" data-path="${p}">${t}</span>` : `<span class="flink-x" title="${p}">${t}</span>`);
+    })
+    .replace(/(^|[\s(])(https?:\/\/[^\s<\u0000]+)/g, (_, pre, u0) => { const u = trimUrl(u0); return pre + park(`<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`) + u0.slice(u.length); });
   s = s.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/__([^_]+)__/g, '<b>$1</b>')
     .replace(/(^|[^*\w])\*([^*\n]+)\*/g, '$1<i>$2</i>').replace(/(^|[^_\w])_([^_\n]+)_(?!\w)/g, '$1<i>$2</i>')
-    .replace(/~~([^~]+)~~/g, '<s>$1</s>')
-    .replace(/\[([^\]]+)\]\((https?:[^)\s"]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
-    .replace(/\[([^\]]+)\]\(((?:\/|~\/|\.\.?\/)[^)\s"]*)\)/g, '<span class="flink" title="$2" data-path="$2">$1</span>')
-    .replace(/\[([^\]]+)\]\(([\w][\w.\/-]*\.(?:html?|svg|md|markdown|png|jpe?g|gif|webp))\)/gi, '<span class="flink" title="$2" data-path="$2">$1</span>')
-    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
-  // A file name Claude mentions (`out/report.html`) opens a preview when tapped.
-  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => PREVIEW_PATH.test(codes[i]) ? `<code class="pv-path" data-path="${codes[i]}">${codes[i]}</code>` : `<code>${codes[i]}</code>`);
+    .replace(/~~([^~]+)~~/g, '<s>$1</s>');
+  for (let i = 0; i < 4 && s.includes('\u0000'); i++) s = s.replace(/\u0000(\d+)\u0000/g, (_, n) => toks[n]);
+  return s;
 }
 function unesc(s) { return s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&'); }
 function md(src) {
@@ -2785,20 +2824,13 @@ async function boot() {
     try { await pairHost('', c); }
     catch (e) { if (!hasAny()) { show('setup'); $('#pair-err').textContent = e.message; return; } toast(e.message, 'error'); }
   }
-  if (PENDING_ADD) {
-    const a = PENDING_ADD; PENDING_ADD = null;
-    const base = normalizeBase(a.base);
-    try { if (!base) throw new Error('Bad address in the pairing link'); const h = await pairHost(base, a.code); toast(`Paired with ${h.name}`); }
-    catch (e) {
-      if (!hasAny()) { S.addMode = true; S.showPairForm = true; show('setup'); $('#pair-addr').value = a.base; $('#pair-err').textContent = e.message; return; }
-      toast(e.message, 'error');
-    }
-  }
+  const linkPair = PENDING_ADD; PENDING_ADD = null;
   if (NATIVE && NATIVE.setHasHosts) NATIVE.setHasHosts(hasAny());
   if (PENDING_ERR && !hasAny()) { S.showPairForm = true; show('setup'); $('#pair-err').textContent = PENDING_ERR; return; }
   if (PENDING_ERR) toast(PENDING_ERR, 'error');
-  if (!hasAny()) { show('setup'); return; }
+  if (!hasAny()) { if (linkPair) prefillPair(linkPair.base, linkPair.code); else show('setup'); return; }
   for (const h of HOSTS) if (!(RT.get(h.id) || {}).es) connectHost(h);
+  if (linkPair) { prefillPair(linkPair.base, linkPair.code); return; }
   show('home');
 }
 new MutationObserver(() => tintRows($('#sheet-body'))).observe($('#sheet-body'), { childList: true, subtree: true });

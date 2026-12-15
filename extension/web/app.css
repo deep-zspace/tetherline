@@ -294,7 +294,7 @@ img.shot { max-width: 86%; max-height: 360px; border-radius: 14px; border: 1px s
 .schip { font-size: 12px; color: var(--dim); background: var(--surface); border: 1px solid var(--line); border-radius: 99px; padding: 3px 10px; font-weight: 550; }
 button.schip { cursor: pointer; }
 .schip.agents.live { color: var(--accent-ink); border-color: var(--accent-soft); }
-.flink { font-family: var(--mono); font-size: 13.5px; background: var(--code-bg); padding: 1px 5px; border-radius: 6px; color: var(--accent-ink); }
+.flink, .flink-x { font-family: var(--mono); font-size: 13.5px; background: var(--code-bg); padding: 1px 5px; border-radius: 6px; color: var(--accent-ink); }
 
 /* ---------- icons & controls ---------- */
 svg.ico { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; display: block; }
@@ -975,3 +975,13 @@ code.pv-path, .flink[data-path] { cursor: pointer; color: var(--c-teal); text-de
 .pv-md { font-size: 15px; }
 .pv-err { display: flex; gap: 8px; align-items: center; color: var(--bad); padding: 16px 4px; }
 .md code.pv-path { color: var(--c-teal); border-color: color-mix(in srgb, var(--c-teal) 35%, var(--line)); }
+
+/* agent map: the list scrolls with the sheet (only the graph fills a fixed area) */
+.sheet-card.tall #am-body.am-list { flex: none; display: block; }
+.an .an-act { display: block; font-size: 12.5px; color: var(--accent-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: 1px 0; }
+.an .an-act::before { content: "● "; font-size: 9px; vertical-align: 2px; }
+svg.agraph .gn-s.act { fill: var(--accent-ink); }
+#am-body + h4, #sheet-body > h4 { margin-top: 16px; }
+.ag-act { color: var(--accent-ink); font-size: 13.5px; margin: -4px 0 10px; } .ag-act::before { content: "● "; font-size: 10px; }
+.sheet-card.tall #sheet-body { overflow-y: auto; overscroll-behavior: contain; }
+.sheet-card.tall #sheet-body > :not(#am-body), .sheet-card.tall #sheet-body > #am-body.am-list { flex-shrink: 0; }

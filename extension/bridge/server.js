@@ -45,6 +45,21 @@ const SECURITY_HEADERS = {
 // File previews on the phone (see previewFile): kinds that render safely in the app.
 const PREVIEW_TYPES = { '.html': 'text/html', '.htm': 'text/html', '.svg': 'image/svg+xml', '.md': 'text/markdown', '.markdown': 'text/markdown', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.css': 'text/css' };
 const PREVIEW_MAX = 8 * 1024 * 1024;
+/** This session's Claude Code scratchpad folders: <tmp>/claude-<uid>/<project>/<sessionId>/scratchpad. */
+function scratchpads(sessionId) {
+  const out = [];
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  if (uid === null) return out;
+  for (const tmp of new Set([os.tmpdir(), '/tmp'])) {
+    const base = path.join(tmp, `claude-${uid}`);
+    let projects; try { projects = fs.readdirSync(base); } catch { continue; }
+    for (const p of projects.slice(0, 500)) {
+      try { const d = fs.realpathSync(path.join(base, p, sessionId, 'scratchpad')); if (fs.statSync(d).isDirectory()) out.push(d); } catch { /* none */ }
+    }
+  }
+  return out;
+}
+const bridgeId = token => require('crypto').createHash('sha256').update('tetherline-bridge-id:' + token).digest('hex').slice(0, 16);
 const PAGE_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' http: https: wss: ws://127.0.0.1:* ws://localhost:*; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self' vscode-webview: vscode-file:";
 // The API is bearer-token only (no cookies), so it can be called cross-origin safely.
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS', 'Access-Control-Max-Age': '600' };
@@ -134,19 +149,37 @@ class Bridge extends EventEmitter {
     let cwd = (this.sessions.get(sessionId) || {}).cwd;
     if (!cwd) { const t = T.findTranscript(sessionId); if (t) cwd = T.peekMeta(t).cwd; }
     if (!cwd) return { status: 404, error: 'Unknown session' };
-    const type = PREVIEW_TYPES[path.extname(file).toLowerCase()];
-    if (!type) return { status: 415, error: 'This kind of file has no preview' };
-    let root, real;
-    try { root = fs.realpathSync(cwd); real = fs.realpathSync(path.resolve(root, file)); }
-    catch { return { status: 404, error: 'File not found' }; }
-    const rel = path.relative(root, real);
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return { status: 403, error: "Only files in the session's folder can be previewed" };
+    if (!PREVIEW_TYPES[path.extname(file).toLowerCase()]) return { status: 415, error: 'This kind of file has no preview' };
+    // Allowed folders: the session's folder, and this session's own Claude scratchpad
+    // (<tmp>/claude-<uid>/<project>/<session id>/scratchpad), where artifacts and drafts are written.
+    const roots = [];
+    try { roots.push(fs.realpathSync(cwd)); } catch { /* folder gone */ }
+    for (const r of scratchpads(sessionId)) roots.push(r);
+    let real;
+    try { real = fs.realpathSync(path.resolve(roots[0] || cwd, file)); } catch { return { status: 404, error: 'File not found' }; }
+    let root = null, rel = null;
+    for (const r of roots) {
+      const x = path.relative(r, real);
+      if (x && !x.startsWith('..') && !path.isAbsolute(x)) { root = r; rel = x; break; }
+    }
+    if (!root) return { status: 403, error: "Only files in the session's folder can be previewed" };
     if (rel.split(path.sep).some(seg => seg.startsWith('.'))) return { status: 403, error: 'Hidden files are not previewed' };
-    if (!PREVIEW_TYPES[path.extname(real).toLowerCase()]) return { status: 415, error: 'This kind of file has no preview' };
-    let st; try { st = fs.statSync(real); } catch { return { status: 404, error: 'File not found' }; }
-    if (!st.isFile()) return { status: 404, error: 'File not found' };
-    if (st.size > PREVIEW_MAX) return { status: 413, error: `Too large to preview (${Math.round(st.size / 1048576)} MB)` };
-    return { path: real, rel, name: path.basename(real), type, size: st.size, mtime: st.mtimeMs, data: fs.readFileSync(real).toString('base64') };
+    const type = PREVIEW_TYPES[path.extname(real).toLowerCase()];
+    if (!type) return { status: 415, error: 'This kind of file has no preview' };
+    // One open file: the size is checked on what is actually read, so a file still being written can't slip past.
+    let fd;
+    try { fd = fs.openSync(real, 'r'); } catch { return { status: 404, error: 'File not found' }; }
+    try {
+      const st = fs.fstatSync(fd);
+      if (!st.isFile()) return { status: 404, error: 'File not found' };
+      const tooBig = n => ({ status: 413, error: `Too large to preview (${(n / 1048576).toFixed(1)} MB, the limit is ${PREVIEW_MAX / 1048576} MB)` });
+      if (st.size > PREVIEW_MAX) return tooBig(st.size);
+      const buf = Buffer.alloc(PREVIEW_MAX + 1);
+      let n = 0, r;
+      while (n < buf.length && (r = fs.readSync(fd, buf, n, buf.length - n, n)) > 0) n += r;
+      if (n > PREVIEW_MAX) return tooBig(n);
+      return { path: real.split(path.sep).join('/'), rel: rel.split(path.sep).join('/'), name: path.basename(real), type, size: n, mtime: st.mtimeMs, data: buf.subarray(0, n).toString('base64') };
+    } finally { fs.closeSync(fd); }
   }
 
   /** Nothing would be lost by stopping now: no phone-started turn is running and nothing waits for an answer. */
@@ -861,6 +894,11 @@ class Bridge extends EventEmitter {
     if (o) { o.send(content); this.echoUser(key, text || '[image]', false); this.broadcastState(); return 'sent'; }
     const s = this.session(key);
     const waiting = [...this.pending.values()].find(p => p.sessionId === key && p.kind === 'waiting');
+    // A terminal session is reached through Claude Code's hooks, which carry text only: say so instead of
+    // dropping the photos and reporting the message as delivered.
+    if (images && images.length && (waiting || (s.kind === 'terminal' && s.live && (s.state === 'running' || s.state === 'needs-you')))) {
+      throw Object.assign(new Error("Photos can't reach a session running in a terminal. Send the text alone, or attach the photo in the terminal."), { status: 400 });
+    }
     if (waiting && text) { this.resolvePending(waiting.id, { action: 'message', text }); return 'delivered'; }
     if (s.kind === 'terminal' && s.live && (s.state === 'running' || s.state === 'needs-you') && text) {
       s.queue.push(text); this.echoUser(key, text); this.broadcastState(); return 'queued';
@@ -1134,7 +1172,9 @@ class Bridge extends EventEmitter {
     if (p.startsWith('/api/')) {
       res.cors = true;
       if (req.method === 'OPTIONS') { res.writeHead(204, { ...CORS, ...SECURITY_HEADERS }); res.end(); return; }
-      if (p === '/api/ping') return this.json(res, 200, { ok: true, app: 'tetherline', version: 2 });
+      // `id` tells a VS Code window whether this bridge is its own computer's (same ~/.tetherline) or one
+      // reached through a forwarded port, like a dev container's. A one-way hash: it reveals nothing.
+      if (p === '/api/ping') return this.json(res, 200, { ok: true, app: 'tetherline', version: 2, id: bridgeId(this.auth.localToken) });
       const ip = clean(req.socket.remoteAddress);
       if (p === '/api/pair' && req.method === 'POST') {
         const b = await this.readBody(req, 4096);
@@ -1325,4 +1365,4 @@ function buildContent(text, images) {
   return content.length === 1 && content[0].type === 'text' ? text : content;
 }
 
-module.exports = { Bridge };
+module.exports = { bridgeId, Bridge };

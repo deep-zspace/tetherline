@@ -288,7 +288,7 @@ test('file previews: only allowed kinds, inside the session folder, no hidden fi
   fs.symlinkSync(path.join(root, 'secret.txt'), path.join(root, 'disguised.html'));
   b.session('pv-session-1', { cwd: root });
   const ok = b.previewFile('pv-session-1', 'out/report.html');
-  assert.equal(ok.type, 'text/html'); assert.equal(Buffer.from(ok.data, 'base64').toString(), '<h1>Hi</h1>'); assert.equal(ok.rel, path.join('out', 'report.html'));
+  assert.equal(ok.type, 'text/html'); assert.equal(Buffer.from(ok.data, 'base64').toString(), '<h1>Hi</h1>'); assert.equal(ok.rel, 'out/report.html');
   assert.equal(b.previewFile('pv-session-1', path.join(root, 'notes.md')).type, 'text/markdown', 'absolute paths inside the folder work');
   assert.equal(b.previewFile('pv-session-1', '../' + path.basename(outside) + '/leak.html').status, 403);
   assert.equal(b.previewFile('pv-session-1', path.join(outside, 'leak.html')).status, 403);
@@ -303,4 +303,71 @@ test('file previews: only allowed kinds, inside the session folder, no hidden fi
   assert.equal(b.previewFile('pv-session-1', 'a\0.html').status, 400);
   fs.writeFileSync(path.join(root, 'big.png'), Buffer.alloc(8 * 1024 * 1024 + 1));
   assert.equal(b.previewFile('pv-session-1', 'big.png').status, 413);
+});
+
+test('markdown: text from Claude or a tool can never add attributes or tags (no injected handlers)', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'extension', 'web', 'app.js'), 'utf8');
+  const code = src.slice(src.indexOf('const PREVIEW_EXT'), src.indexOf('function unesc'));
+  const { inline, esc } = new Function(code + '; return { inline, esc };')();
+  const TAG = /^<\/?(b|i|s|code|a|span)(?: (?:class|title|data-path|href|target|rel)="[^"<>]*")*>$/;
+  const payloads = [
+    '[a](/x(https://a/onclick=location=name+)', 'see (https://e.com/"onmouseover=alert(1)// x', '[t](https://a.b/x"onclick=alert(1))',
+    '[x](./a.html"onclick=alert(1))', '`a" onclick="x`', '[`x`](https://a/`y`)', '**[a](https://b/c**d)**', '_https://a/_b_ __c__',
+    '[a](javascript:alert(1))', '<img src=x onerror=alert(1)>', 'https://a/(b"c)', '[a](~/x.html)', '[a](/x.html) https://y/z.html',
+  ];
+  for (const p of payloads) {
+    const out = inline(esc(p));
+    for (const tag of out.match(/<[^>]*>/g) || []) assert.match(tag, TAG, `${p} -> ${out}`);
+    assert.ok(!/href="(?!https?:\/\/)/.test(out), `only http(s) links: ${out}`);
+  }
+  assert.match(inline(esc('https://en.wikipedia.org/wiki/Mercury_(planet).')), /href="https:\/\/en\.wikipedia\.org\/wiki\/Mercury_\(planet\)"/);
+});
+
+test('file previews: the session\'s own Claude scratchpad is allowed, another session\'s is not', () => {
+  const b = new Bridge({ port: 0, host: '127.0.0.1', claudePath: '/nonexistent/claude', workspaceFolders: () => [] });
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-pv2-'));
+  const uid = process.getuid();
+  const proj = path.join(os.tmpdir(), `claude-${uid}`, 'tl-test-project');
+  const mine = path.join(proj, 'pv-session-2', 'scratchpad'), theirs = path.join(proj, 'pv-session-3', 'scratchpad');
+  fs.mkdirSync(mine, { recursive: true }); fs.mkdirSync(theirs, { recursive: true });
+  fs.writeFileSync(path.join(mine, 'artifact.html'), '<p>mine</p>');
+  fs.writeFileSync(path.join(theirs, 'artifact.html'), '<p>theirs</p>');
+  try {
+    b.session('pv-session-2', { cwd: root });
+    const r = b.previewFile('pv-session-2', path.join(mine, 'artifact.html'));
+    assert.equal(Buffer.from(r.data, 'base64').toString(), '<p>mine</p>');
+    assert.equal(b.previewFile('pv-session-2', path.join(theirs, 'artifact.html')).status, 403);
+  } finally { fs.rmSync(path.join(proj), { recursive: true, force: true }); }
+});
+
+test('titles drop IDE context; transcript tailing keeps characters split across reads', async () => {
+  assert.equal(T.cleanTitle('<ide_opened_file>The user opened the file /w/.env in the IDE.</ide_opened_file> Fix the CAN bitrate'), 'Fix the CAN bitrate');
+  assert.equal(T.cleanTitle('<ide_selection>x</ide_selection>'), '');
+  const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tl-tail-')), 's.jsonl');
+  fs.writeFileSync(f, '');
+  const got = [];
+  const tl = new T.Tailer(f, e => got.push(...e));
+  const line = JSON.stringify({ type: 'assistant', uuid: 'u-1', timestamp: new Date().toISOString(), message: { role: 'assistant', content: [{ type: 'text', text: 'héllo 🚀 世界' }] } }) + '\n';
+  const buf = Buffer.from(line), cut = buf.indexOf(Buffer.from('🚀')) + 2;   // in the middle of the emoji
+  fs.appendFileSync(f, buf.subarray(0, cut)); tl.poll();
+  fs.appendFileSync(f, buf.subarray(cut)); tl.poll();
+  tl.close();
+  assert.equal(got.length, 1);
+  assert.equal(got[0].blocks[0].text, 'héllo 🚀 世界');
+});
+
+test('VS Code: a bridge on the port from another environment (dev container) is not mistaken for this one', async () => {
+  const Module = require('module');
+  const orig = Module._resolveFilename;
+  Module._resolveFilename = function (req, ...rest) { return req === 'vscode' ? require.resolve('./unit.test.js') : orig.call(this, req, ...rest); };
+  let ext; try { ext = require('../extension/extension.js'); } finally { Module._resolveFilename = orig; }
+  const otherHome = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-other-'));
+  const other = new Bridge({ port: 0, host: '127.0.0.1', claudePath: '/nonexistent/claude', workspaceFolders: () => [], configFile: path.join(otherHome, 'config.json'), socketPath: path.join(otherHome, 'b.sock'), relayHome: otherHome });
+  await other.start();
+  const mine = new Bridge({ port: 0, host: '127.0.0.1', claudePath: '/nonexistent/claude', workspaceFolders: () => [], socketPath: path.join(otherHome, 'm.sock'), relayHome: path.join(otherHome, 'r2') });
+  await mine.start();
+  try {
+    assert.equal(await ext._test.pingBridge(other.port), 'other');
+    assert.equal(await ext._test.pingBridge(mine.port), 'mine');
+  } finally { await other.stop(); await mine.stop(); }
 });

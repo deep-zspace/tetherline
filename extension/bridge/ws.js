@@ -40,6 +40,7 @@ class WsConn {
   }
 
   onData(d) {
+    if (!this.open) { this.buf = Buffer.alloc(0); return; }   // closed (rate limit, revoked): nothing more is handled
     this.lastSeen = Date.now();
     this.buf = this.buf.length ? Buffer.concat([this.buf, d]) : d;
     for (;;) {

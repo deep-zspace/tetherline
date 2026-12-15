@@ -43,7 +43,7 @@ Your phone and the Claude tab in VS Code drive **the same session at the same ti
 
 1. **On each computer:** install the VS Code extension from the [latest release](https://github.com/deep-zspace/tetherline/releases/latest):
    ```bash
-   code --install-extension tetherline-0.9.1.vsix
+   code --install-extension tetherline-0.9.2.vsix
    ```
    Reload VS Code. A **Remote** item appears in the status bar.
 2. **Sign in:** click **Remote** → **Sign In with GitHub (Use Anywhere)**.
@@ -70,6 +70,8 @@ That's it: no Tailscale, no port forwarding, no IP addresses. Prefer to keep eve
 
 **Does it work with Claude Code in the terminal?** VS Code sessions are fully live-synced. Terminal sessions can be mirrored with hooks (**Remote → Mirror terminal sessions**).
 
+**Dev containers?** Install the extension inside the container too (VS Code keeps a separate copy of each extension there): open the Extensions view in the container window and install the `.vsix`, or add it to `devcontainer.json`. The container and the host then show up as two computers.
+
 **iPhone?** The web app works in Safari and can be added to the home screen, where it can also get notifications (iOS 16.4 or later). A native iOS app is on the roadmap.
 
 **Can I start a session when VS Code is closed?** Yes, if you turn on **Remote** → **Keep running when VS Code is closed**. It installs a user service (systemd or launchd) that runs the same bridge with VS Code's own runtime. On Linux it stops when you log out unless you enable lingering (`loginctl enable-linger`).
@@ -83,7 +85,7 @@ There are three parts: the **VS Code extension** on each computer, and on the ph
 Download `tetherline-<version>.vsix` from the [latest release](https://github.com/deep-zspace/tetherline/releases/latest), then:
 
 ```bash
-code --install-extension tetherline-0.9.1.vsix
+code --install-extension tetherline-0.9.2.vsix
 ```
 
 Reload VS Code. Tetherline starts its bridge, turns on live sync for every Claude tab, and adds a **Remote** item to the status bar. Tabs that were already open switch over after their current reply.

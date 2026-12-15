@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.9.2
+
+**Security** (from a full code review):
+- Text from Claude or a tool could break out of a link and add an event handler. The markdown renderer now
+  keeps everything it generates out of reach of the next rule, with a regression test for the payloads.
+- The Android app now has the same content security policy as the web app, so even a missed bug of that
+  kind can't run code there.
+- Pairing links and QR codes (`tetherline://pair`, `#add=`) no longer pair by themselves: they fill in the
+  form with the address, and you tap Pair.
+- A second VS Code window checks the bridge socket's folder is private before sending its secret.
+- File previews: links inside a previewed page can't navigate anywhere, and asset downloads are limited
+  (24 files, 12 MB, three at a time). The size limit is enforced on what's actually read.
+
+**Agent map:**
+- Tapping a node in the graph opens it reliably (a finger's small movement no longer counts as a drag).
+- The list scrolls properly and no longer overlaps "Running in the background".
+- Agents keep their name; what they're doing right now ("Editing tests/test-can.sh") shows underneath.
+- Running and newest agents come first; very large maps draw the 24 most relevant boxes and sum up the rest.
+- Session titles no longer start with VS Code's `<ide_opened_file>` context.
+
+**VS Code:**
+- A Tetherline bridge in a dev container no longer blocks the one on the host. VS Code forwards the
+  container's port to the host, and the host used to mistake it for its own bridge. Now it recognizes the
+  other environment and uses the next port.
+
+**Other fixes:** previews of artifacts in Claude's scratchpad; Markdown links inside a previewed file; photos
+sent to a terminal session are refused with a clear message instead of dropped silently; emoji split across
+transcript reads; links ending in `)`; the artifact card opens the artifact's own link.
+
 ## 0.9.1
 
 - **Preview files Claude makes, on the phone:** HTML pages, SVG, Markdown and images. Tap **Preview** on a

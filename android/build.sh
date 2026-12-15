@@ -15,6 +15,19 @@ echo "build-tools: $BT"; echo "platform:    $PLAT"; echo "version:     $VER ($CO
 rm -rf build && mkdir -p build/gen build/classes build/dex
 # The app UI is the same code the bridge serves; bundle it so one app can drive many computers.
 rm -rf assets/app && mkdir -p assets/app && cp ../extension/web/* assets/app/
+# The same content security policy the bridge and the hosted app use, for the bundled file:// page:
+# scripts only from the app itself, so text from Claude or a tool can never run as code.
+# connect-src stays open to http(s)/ws(s): paired computers and the relay.
+CSP="default-src 'self' file:; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob: https://avatars.githubusercontent.com; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src http: https: ws: wss:; frame-src 'self' file:; object-src 'none'; base-uri 'none'; form-action 'none'"
+python3 - assets/app/index.html "$CSP" <<'PY'
+import sys, html
+f, csp = sys.argv[1], sys.argv[2]
+s = open(f).read()
+anchor = '<meta charset="utf-8">\n'
+assert anchor in s and '"' not in csp, 'index.html changed: no charset meta to anchor on'
+s = s.replace(anchor, anchor + f'<meta http-equiv="Content-Security-Policy" content="{html.escape(csp, quote=False)}">\n', 1)
+open(f, 'w').write(s)
+PY
 # RELAY_URL=https://relay.example.com bakes in a default relay, which turns on "Sign in with GitHub".
 # The app's file:// page has its own storage, so without it users enter a relay in its Settings.
 if [ -n "${RELAY_URL:-}" ]; then

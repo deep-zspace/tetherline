@@ -553,7 +553,7 @@ async function fetchPreview(hostId, sessionId, p) {
   return v;
 }
 function b64Text(b64) { return new TextDecoder().decode(b64uBytes(b64.replace(/\+/g, '-').replace(/\//g, '_'))); }
-const dirOf = p => p.replace(/[^/]*$/, '');
+const dirOf = p => String(p).replace(/\\/g, '/').replace(/[^/]*$/, '');
 /** A relative reference inside the previewed file, as a path the computer can resolve. Anything with a scheme stays out. */
 function relRef(base, ref) {
   ref = String(ref || '').trim();
@@ -564,18 +564,27 @@ function relRef(base, ref) {
 async function previewHtml(hostId, sessionId, file, html) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   const hadScripts = doc.querySelectorAll('script').length > 0;
-  doc.querySelectorAll('script, iframe, frame, object, embed, base, meta[http-equiv]').forEach(n => n.remove());
+  doc.querySelectorAll('script, iframe, frame, object, embed, base, meta[http-equiv], form').forEach(n => n.remove());
   for (const el of doc.querySelectorAll('*')) for (const a of [...el.attributes]) if (/^on/i.test(a.name) || /^\s*javascript:/i.test(a.value)) el.removeAttribute(a.name);
-  // Inline relative assets (at most 24), so the page looks right with the network blocked.
-  let budget = 24;
-  const inline = async (ref, asText) => {
-    const p = relRef(file, ref); if (!p || budget-- <= 0) return null;
-    try { const r = await fetchPreview(hostId, sessionId, p); return asText ? b64Text(r.data) : `data:${r.type};base64,${r.data}`; } catch { return null; }
+  // Links can't go anywhere: a sandboxed frame may still navigate itself, so take the targets away.
+  for (const a of doc.querySelectorAll('a[href], area[href]')) { a.setAttribute('title', a.getAttribute('href')); a.removeAttribute('href'); }
+  // Inline relative assets so the page looks right with the network blocked: at most 24 files and
+  // 12 MB in all, three at a time, so a page full of big screenshots can't flood the connection.
+  const refs = [
+    ...[...doc.querySelectorAll('img[src]')].map(el => ({ el, ref: el.getAttribute('src'), css: false })),
+    ...[...doc.querySelectorAll('link[rel~="stylesheet"][href]')].map(el => ({ el, ref: el.getAttribute('href'), css: true })),
+  ];
+  doc.querySelectorAll('link').forEach(l => { if (!refs.some(r => r.el === l)) l.remove(); });
+  let files = 24, bytes = 12 * 1024 * 1024;
+  const one = async ({ el, ref, css }) => {
+    const p = relRef(file, ref);
+    let r = null;
+    if (p && files-- > 0 && bytes > 0) { try { r = await fetchPreview(hostId, sessionId, p); bytes -= r.size; if (bytes < 0) r = null; } catch { r = null; } }
+    if (css) { if (r) { const st = doc.createElement('style'); st.textContent = b64Text(r.data); el.replaceWith(st); } else el.remove(); }
+    else if (r) el.setAttribute('src', `data:${r.type};base64,${r.data}`);
+    else el.removeAttribute('src');
   };
-  await Promise.all([
-    ...[...doc.querySelectorAll('img[src]')].map(async img => { const d = await inline(img.getAttribute('src')); if (d) img.setAttribute('src', d); }),
-    ...[...doc.querySelectorAll('link[rel~="stylesheet"][href]')].map(async l => { const css = await inline(l.getAttribute('href'), true); if (css != null) { const st = doc.createElement('style'); st.textContent = css; l.replaceWith(st); } else l.remove(); }),
-  ]);
+  for (let i = 0; i < refs.length; i += 3) await Promise.all(refs.slice(i, i + 3).map(one));
   const csp = doc.createElement('meta');
   csp.setAttribute('http-equiv', 'Content-Security-Policy');
   csp.setAttribute('content', "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; media-src data:");
@@ -607,10 +616,12 @@ async function openPreview(hostId, sessionId, p) {
   } else if (r.type === 'text/markdown') {
     const text = b64Text(r.data);
     body.innerHTML = `<div class="md pv-md">${md(text)}</div>`;
+    // Links in this file are relative to it, not to the session's folder.
+    body.querySelectorAll('[data-path]').forEach(n => { const p2 = relRef(r.path, n.dataset.path); if (p2) n.dataset.path = p2; else n.removeAttribute('data-path'); });
     srcBtn.hidden = false; srcBtn.onclick = () => showSource(text, 'markdown');
   } else if (r.type === 'text/html') {
     const text = b64Text(r.data);
-    const out = await previewHtml(hostId, sessionId, r.rel, text);
+    const out = await previewHtml(hostId, sessionId, r.path, text);
     const fr = document.createElement('iframe');
     fr.className = 'pv-frame';
     fr.setAttribute('sandbox', '');                 // no scripts, forms, popups, navigation; opaque origin

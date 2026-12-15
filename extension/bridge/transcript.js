@@ -222,8 +222,11 @@ function sourceOf(entrypoint) {
 }
 
 /** "<pasted_content …>…</pasted_content>" and similar wrappers read as a short label, like the VS Code panel shows them. */
+/** IDE context blocks VS Code puts before your prompt (opened file, selection) and reminders: not part of a title. */
+const CONTEXT_BLOCK = /<(ide_[\w-]+|system-reminder|local-command-[\w-]+|command-[\w-]+)\b[^>]*>[\s\S]*?(?:<\/\1>|$)/g;
 function cleanTitle(t) {
   return String(t || '')
+    .replace(CONTEXT_BLOCK, ' ')
     .replace(/<pasted_content[^>]*>[\s\S]*?(<\/pasted_content>|$)/g, '[Pasted text] ')
     .replace(/<\/?[a-z][\w-]*[^>]*>/g, ' ')
     .replace(/\s+/g, ' ').trim().slice(0, 120);
@@ -246,8 +249,9 @@ function peekMeta(file) {
       if (o.type === 'last-prompt' && o.lastPrompt) meta.lastPrompt = o.lastPrompt;
       if (!fromTail && !meta.title && o.type === 'user' && !o.isMeta && !o.isSidechain) {
         const c = o.message && o.message.content;
-        const t = typeof c === 'string' ? c : Array.isArray(c) ? (c.find(b => b.type === 'text' && !/^\s*<(system-reminder|local-command|command-)/.test(b.text || '')) || {}).text : null;
-        if (t && !/^\s*<(system-reminder|local-command|command-)/.test(t)) meta.title = cleanTitle(t);
+        const real = x => !!cleanTitle(x);   // text left once IDE context and reminders are taken out
+        const t = typeof c === 'string' ? c : Array.isArray(c) ? (c.find(b => b.type === 'text' && real(b.text)) || {}).text : null;
+        if (t && real(t)) meta.title = cleanTitle(t);
       }
     }
   };
@@ -313,14 +317,14 @@ class Tailer {
     this.file = file;
     this.onEntries = onEntries;
     this.offset = 0;
-    this.rest = '';
+    this.rest = Buffer.alloc(0);   // bytes after the last newline: kept as bytes, so a character split across reads survives
     try { this.offset = fs.statSync(file).size; } catch { this.offset = 0; }
     this.timer = setInterval(() => this.poll(), 500);
   }
   poll() {
     let st;
     try { st = fs.statSync(this.file); } catch { return; }
-    if (st.size < this.offset) { this.offset = 0; this.rest = ''; }
+    if (st.size < this.offset) { this.offset = 0; this.rest = Buffer.alloc(0); }
     if (st.size === this.offset) return;
     const len = Math.min(st.size - this.offset, 16 * 1024 * 1024);
     const buf = Buffer.alloc(len);
@@ -328,11 +332,11 @@ class Tailer {
     fs.readSync(fd, buf, 0, len, this.offset);
     fs.closeSync(fd);
     this.offset += len;
-    const text = this.rest + buf.toString('utf8');
-    const lastNl = text.lastIndexOf('\n');
-    if (lastNl < 0) { this.rest = text; return; }
-    this.rest = text.slice(lastNl + 1);
-    const entries = parseLines(text.slice(0, lastNl)).map(normalize).filter(Boolean);
+    const all = this.rest.length ? Buffer.concat([this.rest, buf]) : buf;
+    const lastNl = all.lastIndexOf(10);
+    if (lastNl < 0) { this.rest = all; return; }
+    this.rest = Buffer.from(all.subarray(lastNl + 1));
+    const entries = parseLines(all.subarray(0, lastNl).toString('utf8')).map(normalize).filter(Boolean);
     if (entries.length) this.onEntries(entries);
   }
   close() { clearInterval(this.timer); }

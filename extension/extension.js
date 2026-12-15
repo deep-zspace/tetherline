@@ -7,9 +7,9 @@ const net = require('net');
 const http = require('http');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
-const { Bridge } = require('./bridge/server');
+const { Bridge, bridgeId } = require('./bridge/server');
 const hooks = require('./bridge/hooks');
-const { loadConfig, HOME, socketPath } = require('./bridge/auth');
+const { loadConfig, HOME, socketPath, socketDirSafe } = require('./bridge/auth');
 const { normalizeUrl: normalizeRelayUrl } = require('./bridge/relay-link');
 
 const BIN_DIR = path.join(HOME, 'bin');
@@ -18,10 +18,10 @@ const TAP = path.join(BIN_DIR, 'tap.js');
 const SOCK = socketPath(HOME);
 const CLAUDE_EXT_SETTING = 'claudeProcessWrapper';
 
-let ctx, bridge = null, status, out, retryTimer, pairingPanel, panel, windowLink = null, remoteState = null, pollTimer = null;
+let ctx, hostPort = null, bridge = null, status, out, retryTimer, pairingPanel, panel, windowLink = null, remoteState = null, pollTimer = null;
 
 function cfg() { return vscode.workspace.getConfiguration('tetherline'); }
-function port() { return bridge && bridge.port ? bridge.port : cfg().get('port', 8765); }
+function port() { return bridge && bridge.port ? bridge.port : hostPort || cfg().get('port', 8765); }
 function log(msg) { out.appendLine(`[${new Date().toLocaleTimeString()}] ${msg}`); }
 function folders() { return (vscode.workspace.workspaceFolders || []).filter(f => f.uri.scheme === 'file').map(f => f.uri.fsPath); }
 
@@ -170,7 +170,11 @@ function connectWindowLink() {
   if (windowLink || bridge) return;
   let token;
   try { token = loadConfig().hookToken; } catch { return; }
+  // The secret only goes to a socket in a folder that is ours and private (like tap.js checks).
+  if (!socketDirSafe(SOCK)) { log('the bridge socket folder is not private: not connecting to it'); return; }
   const sock = net.connect(SOCK);
+  let linked = false;
+  sock.on('connect', () => { linked = true; });
   windowLink = { close: () => { try { sock.destroy(); } catch { /* ignore */ } windowLink = null; }, sock };
   let buf = '';
   sock.setEncoding('utf8');
@@ -193,7 +197,8 @@ function connectWindowLink() {
   sock.on('close', () => {
     windowLink = null;
     // The host went away (VS Code window closed, or the background service handed over): try to host now.
-    if (!bridge && !ctx.globalState.get('bridgeStopped')) { clearTimeout(retryTimer); retryTimer = setTimeout(() => startServer(false), 400 + Math.random() * 600); }
+    // A link that never connected just waits for the regular retry, so a missing socket can't spin.
+    if (linked && !bridge && !ctx.globalState.get('bridgeStopped')) { clearTimeout(retryTimer); retryTimer = setTimeout(() => startServer(false), 400 + Math.random() * 600); }
   });
 }
 
@@ -203,11 +208,12 @@ function announceFolders() {
 }
 
 // =================================================================== bridge server
-async function startServer(userAsked) {
+async function startServer(userAsked, tryPort) {
   if (bridge) { if (userAsked) vscode.window.showInformationMessage('Tetherline is already running.'); return; }
   clearTimeout(retryTimer);
+  const want = tryPort || cfg().get('port', 8765);
   const b = new Bridge({
-    port: port(),
+    port: want,
     host: cfg().get('host', '0.0.0.0'),
     claudePath: cfg().get('claudePath', 'claude'),
     holdSeconds: cfg().get('holdMinutes', 55) * 60,
@@ -225,7 +231,16 @@ async function startServer(userAsked) {
     await b.start();
   } catch (e) {
     if (e.code === 'EADDRINUSE') {
-      const ours = await pingBridge();
+      const who = await pingBridge(want);
+      const base = cfg().get('port', 8765);
+      if (who === 'other' && want < base + 9) {
+        // Tetherline from another environment holds the port: typically a dev container whose port VS Code
+        // forwarded to this computer. Both are separate computers to the phone, so take the next port here.
+        if (want === base) log(`port ${base} is Tetherline from another environment (a dev container's forwarded port?); trying ${want + 1}`);
+        return startServer(userAsked, want + 1);
+      }
+      if (who === 'mine') hostPort = want;
+      const ours = who === 'mine';
       if (!ours) {
         log(`port ${cfg().get('port', 8765)} is used by another program`);
         if (userAsked || !ctx.globalState.get('portWarned')) {
@@ -297,12 +312,24 @@ function api(method, p, body) {
   });
 }
 
-function pingBridge() {
+/**
+ * Who answers on a port: 'mine' (this computer's bridge, hosted by another window or the background
+ * service), 'other' (Tetherline from another environment, e.g. a dev container's forwarded port), or
+ * null (another program, or nothing).
+ */
+function pingBridge(p) {
   return new Promise(resolve => {
-    const req = http.get({ host: '127.0.0.1', port: cfg().get('port', 8765), path: '/api/ping', timeout: 2000 }, res => {
-      let d = ''; res.on('data', c => d += c); res.on('end', () => { try { resolve(['tetherline', 'claude-remote'].includes(JSON.parse(d).app)); } catch { resolve(false); } });
+    const req = http.get({ host: '127.0.0.1', port: p || cfg().get('port', 8765), path: '/api/ping', timeout: 2000 }, res => {
+      let d = ''; res.on('data', c => d += c);
+      res.on('end', () => {
+        let j; try { j = JSON.parse(d); } catch { return resolve(null); }
+        if (!['tetherline', 'claude-remote'].includes(j.app)) return resolve(null);
+        let mine;
+        try { mine = j.id ? j.id === bridgeId(loadConfig().localToken) : fs.existsSync(SOCK); } catch { mine = false; }
+        resolve(mine ? 'mine' : 'other');
+      });
     });
-    req.on('error', () => resolve(false)); req.on('timeout', () => { req.destroy(); resolve(false); });
+    req.on('error', () => resolve(null)); req.on('timeout', () => { req.destroy(); resolve(null); });
   });
 }
 
@@ -806,7 +833,7 @@ vscode.postMessage({type:'newCode'});
 </script></body></html>`;
 }
 
-module.exports = { activate, deactivate, _test: { serviceFileText } };
+module.exports = { activate, deactivate, _test: { serviceFileText, pingBridge } };
 
 
 // =================================================================== update notice

@@ -41,7 +41,8 @@ class AgentTracker {
         case 'task_progress': {
           const t = this.task(m.task_id);
           if (m.tool_use_id) { t.toolUseId = m.tool_use_id; this.byTool.set(m.tool_use_id, t.id); }
-          if (m.description) t.description = m.description;
+          // A progress description is what the agent is doing right now ("Running cd …"), not its name.
+          if (m.description) { t.activity = m.description; if (!t.description) t.description = null; }
           if (m.subagent_type) t.subagentType = m.subagent_type;
           t.usage = m.usage || t.usage; t.lastTool = m.last_tool_name || t.lastTool; if (m.summary) t.summary = m.summary;
           return true;
@@ -150,6 +151,7 @@ class AgentTracker {
 function publicTask(t, entries) {
   return {
     id: t.id, toolUseId: t.toolUseId || null, description: t.description || (t.subagentType ? `${t.subagentType} agent` : 'Task'),
+    activity: t.status === 'running' && t.activity ? String(t.activity).slice(0, 200) : null,
     subagentType: t.subagentType || null, taskType: t.taskType || null, status: t.status, background: !!t.background,
     model: t.model || null, startedAt: t.startedAt, endedAt: t.endedAt || null, usage: t.usage || null,
     parked: !!t.parked, lastTool: t.lastTool || null, summary: t.summary ? String(t.summary).slice(0, 2000) : null, error: t.error || null,
