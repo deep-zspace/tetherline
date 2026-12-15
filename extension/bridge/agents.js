@@ -153,7 +153,7 @@ function publicTask(t, entries) {
     subagentType: t.subagentType || null, taskType: t.taskType || null, status: t.status, background: !!t.background,
     model: t.model || null, startedAt: t.startedAt, endedAt: t.endedAt || null, usage: t.usage || null,
     parked: !!t.parked, lastTool: t.lastTool || null, summary: t.summary ? String(t.summary).slice(0, 2000) : null, error: t.error || null,
-    prompt: t.prompt || null, workflow: t.workflow || null, depth: t.depth || 1, live: true, messages: entries ? entries.length : 0,
+    prompt: t.prompt || null, workflow: t.workflow || null, depth: t.depth || 1, parentTaskId: t.parentTaskId || null, live: true, messages: entries ? entries.length : 0,
     lastActive: t.status === 'running' ? Date.now() : (t.endedAt || t.startedAt || 0),
   };
 }

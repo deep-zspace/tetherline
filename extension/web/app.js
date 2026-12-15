@@ -20,58 +20,82 @@ function fragParam(raw, k) {
 }
 
 // ================================================================== icons (one consistent stroke set)
+// Icons: Lucide (https://lucide.dev, ISC licence); the GitHub mark is GitHub's own.
 const ICON_PATHS = {
-  back: '<path d="M15 18l-6-6 6-6"/>',
-  more: '<circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/>',
-  settings: '<path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.1-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.55 1z"/>',
-  plus: '<path d="M12 5v14M5 12h14"/>',
-  slash: '<path d="M15 4L9 20"/>',
-  mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
-  send: '<path d="M12 19V5M5 12l7-7 7 7"/>',
-  stop: '<rect x="7" y="7" width="10" height="10" rx="2"/>',
-  camera: '<path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.5"/>',
-  image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 16l-5-5-9 9"/>',
-  file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>',
-  computer: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
-  check: '<path d="M5 12.5l4.5 4.5L19 7"/>',
-  x: '<path d="M6 6l12 12M18 6L6 18"/>',
-  chevron: '<path d="M9 6l6 6-6 6"/>',
-  down: '<path d="M6 9l6 6 6-6"/>',
-  bell: '<path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/>',
-  bellOff: '<path d="M8.7 3.6A6 6 0 0 1 18 8c0 2.8.5 4.8 1.1 6.2M17 17H3s3-2 3-9c0-.6.1-1.2.2-1.7M10.3 21a1.9 1.9 0 0 0 3.4 0M3 3l18 18"/>',
-  theme: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
-  refresh: '<path d="M21 12a9 9 0 0 1-15.4 6.4L3 16M3 12a9 9 0 0 1 15.4-6.4L21 8"/><path d="M21 3v5h-5M3 21v-5h5"/>',
-  trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
-  agents: '<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8 7.5l2.6 8.3M16 7.5l-2.6 8.3M8.5 6h7"/>',
-  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
-  gauge: '<path d="M12 3a9 9 0 1 0 9 9"/><path d="M12 12l6-6M21 3l-3 3"/>',
-  compact: '<path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/>',
-  sparkle: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/>',
-  hand: '<path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V11M11 10V4.5a1.5 1.5 0 0 1 3 0V11M14 10.5V6a1.5 1.5 0 0 1 3 0v8a7 7 0 0 1-7 7h-.6a6 6 0 0 1-4.6-2.2L3.6 15.6a1.6 1.6 0 0 1 2.4-2.1L8 15"/>',
-  fastForward: '<path d="M4 6l8 6-8 6zM12 6l8 6-8 6z"/>',
-  plan: '<path d="M9 4h6a1 1 0 0 1 1 1v1H8V5a1 1 0 0 1 1-1z"/><path d="M16 5h2a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h2M9 12h6M9 16h4"/>',
-  zap: '<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>',
-  alert: '<path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01"/>',
-  ban: '<circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/>',
-  plug: '<path d="M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-12 0zM12 17v5"/>',
-  terminal: '<path d="M4 17l6-5-6-5M12 19h8"/>',
-  copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>',
-  edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
-  toBg: '<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>',
-  power: '<path d="M12 3v9"/><path d="M6.4 6.4a8 8 0 1 0 11.2 0"/>',
-  phone: '<rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/>',
-  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
-  reply: '<path d="M9 14l-5-5 5-5"/><path d="M4 9h11a5 5 0 0 1 5 5v6"/>',
-  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
-  away: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5h4"/>',
-  link: '<path d="M10 14a5 5 0 0 0 7.1 0l3-3a5 5 0 0 0-7.1-7.1l-1 1M14 10a5 5 0 0 0-7.1 0l-3 3a5 5 0 0 0 7.1 7.1l1-1"/>',
-  ultra: '<path d="M13 2L4 14h7l-1 8 9-12h-7z"/><path d="M20 3v4M22 5h-4"/>',
-  brain: '<path d="M9 4a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 2 5 3 3 0 0 0 3 3h0a3 3 0 0 0 3-3V7a3 3 0 0 0-3-3zM15 4a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-2 5 3 3 0 0 1-3 3h0a3 3 0 0 1-3-3"/>',
-  // GitHub mark drawn as an outline so it matches the rest of this stroke set.
+  back: '<path d="m12 19-7-7 7-7" /> <path d="M19 12H5" />',
+  more: '<circle cx="12" cy="12" r="1" /> <circle cx="19" cy="12" r="1" /> <circle cx="5" cy="12" r="1" />',
+  settings: '<path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" /> <circle cx="12" cy="12" r="3" />',
+  plus: '<path d="M5 12h14" /> <path d="M12 5v14" />',
+  slash: '<path d="M22 2 2 22" />',
+  mic: '<path d="M12 19v3" /> <path d="M19 10v2a7 7 0 0 1-14 0v-2" /> <rect x="9" y="2" width="6" height="13" rx="3" />',
+  send: '<path d="m5 12 7-7 7 7" /> <path d="M12 19V5" />',
+  stop: '<rect width="18" height="18" x="3" y="3" rx="2" />',
+  camera: '<path d="M13.997 4a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 1.759-1.048l.489-.904A2 2 0 0 1 10.004 4z" /> <circle cx="12" cy="13" r="3" />',
+  image: '<rect width="18" height="18" x="3" y="3" rx="2" ry="2" /> <circle cx="9" cy="9" r="2" /> <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />',
+  file: '<path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" /> <path d="M14 2v5a1 1 0 0 0 1 1h5" /> <path d="M10 9H8" /> <path d="M16 13H8" /> <path d="M16 17H8" />',
+  computer: '<rect width="20" height="14" x="2" y="3" rx="2" /> <line x1="8" x2="16" y1="21" y2="21" /> <line x1="12" x2="12" y1="17" y2="21" />',
+  check: '<path d="M20 6 9 17l-5-5" />',
+  x: '<path d="M18 6 6 18" /> <path d="m6 6 12 12" />',
+  chevron: '<path d="m9 18 6-6-6-6" />',
+  down: '<path d="m6 9 6 6 6-6" />',
+  bell: '<path d="M10.268 21a2 2 0 0 0 3.464 0" /> <path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326" />',
+  bellOff: '<path d="M10.268 21a2 2 0 0 0 3.464 0" /> <path d="M17 17H4a1 1 0 0 1-.74-1.673C4.59 13.956 6 12.499 6 8a6 6 0 0 1 .258-1.742" /> <path d="m2 2 20 20" /> <path d="M8.668 3.01A6 6 0 0 1 18 8c0 2.687.77 4.653 1.707 6.05" />',
+  theme: '<path d="M12 2v2" /> <path d="M14.837 16.385a6 6 0 1 1-7.223-7.222c.624-.147.97.66.715 1.248a4 4 0 0 0 5.26 5.259c.589-.255 1.396.09 1.248.715" /> <path d="M16 12a4 4 0 0 0-4-4" /> <path d="m19 5-1.256 1.256" /> <path d="M20 12h2" />',
+  refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" /> <path d="M21 3v5h-5" /> <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" /> <path d="M8 16H3v5" />',
+  trash: '<path d="M10 11v6" /> <path d="M14 11v6" /> <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /> <path d="M3 6h18" /> <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />',
+  agents: '<rect x="16" y="16" width="6" height="6" rx="1" /> <rect x="2" y="16" width="6" height="6" rx="1" /> <rect x="9" y="2" width="6" height="6" rx="1" /> <path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3" /> <path d="M12 12V8" />',
+  clock: '<circle cx="12" cy="12" r="10" /> <path d="M12 6v6l4 2" />',
+  gauge: '<path d="m12 14 4-4" /> <path d="M3.34 19a10 10 0 1 1 17.32 0" />',
+  compact: '<path d="M10 12H8" /> <path d="M12 22v-6" /> <path d="M12 8V2" /> <path d="m15 19-3-3-3 3" /> <path d="m15 5-3 3-3-3" /> <path d="M16 12h-2" /> <path d="M22 12h-2" /> <path d="M4 12H2" />',
+  sparkle: '<path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z" /> <path d="M20 2v4" /> <path d="M22 4h-4" /> <circle cx="4" cy="20" r="2" />',
+  hand: '<path d="M18 11V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2" /> <path d="M14 10V4a2 2 0 0 0-2-2 2 2 0 0 0-2 2v2" /> <path d="M10 10.5V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2v8" /> <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15" />',
+  fastForward: '<path d="M12 6a2 2 0 0 1 3.414-1.414l6 6a2 2 0 0 1 0 2.828l-6 6A2 2 0 0 1 12 18z" /> <path d="M2 6a2 2 0 0 1 3.414-1.414l6 6a2 2 0 0 1 0 2.828l-6 6A2 2 0 0 1 2 18z" />',
+  plan: '<path d="M13.4 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7.4" /> <path d="M2 6h4" /> <path d="M2 10h4" /> <path d="M2 14h4" /> <path d="M2 18h4" /> <path d="M21.378 5.626a1 1 0 1 0-3.004-3.004l-5.01 5.012a2 2 0 0 0-.506.854l-.837 2.87a.5.5 0 0 0 .62.62l2.87-.837a2 2 0 0 0 .854-.506z" />',
+  zap: '<path d="M15.914 4a1.5 1.5 0 0 0-2.474-1.561l-9 9A1.5 1.5 0 0 0 5.5 14h4.002a.5.5 0 0 1 .471.666L8.086 20a1.5 1.5 0 0 0 2.475 1.56l9-9A1.5 1.5 0 0 0 18.5 10h-3.997a.5.5 0 0 1-.472-.667z" />',
+  alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3" /> <path d="M12 9v4" /> <path d="M12 17h.01" />',
+  ban: '<circle cx="12" cy="12" r="10" /> <path d="M4.929 4.929 19.07 19.071" />',
+  plug: '<path d="M12 22v-5" /> <path d="M15 8V2" /> <path d="M17 8a1 1 0 0 1 1 1v4a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1z" /> <path d="M9 8V2" />',
+  terminal: '<path d="m7 11 2-2-2-2" /> <path d="M11 13h4" /> <rect width="18" height="18" x="3" y="3" rx="2" ry="2" />',
+  copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2" /> <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />',
+  edit: '<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z" /> <path d="m15 5 4 4" />',
+  toBg: '<path d="M12 17V3" /> <path d="m6 11 6 6 6-6" /> <path d="M19 21H5" />',
+  power: '<path d="M12 2v10" /> <path d="M18.4 6.6a9 9 0 1 1-12.77.04" />',
+  phone: '<rect x="6" y="2" width="12" height="20" rx="2" ry="2" /> <path d="M12 18h.01" />',
+  info: '<circle cx="12" cy="12" r="10" /> <path d="M12 16v-4" /> <path d="M12 8h.01" />',
+  reply: '<path d="M20 18v-2a4 4 0 0 0-4-4H4" /> <path d="m9 17-5-5 5-5" />',
+  eye: '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" /> <circle cx="12" cy="12" r="3" />',
+  away: '<path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" />',
+  link: '<path d="m11 6 1.5-1.5a5 5 0 0 1 8.415 3.51A5 5 0 0 1 19.5 11.5L18 13" /> <path d="m13 18-1.5 1.5a5 5 0 0 1-8.415-3.51A5 5 0 0 1 4.5 12.5L6 11" /> <path d="m9 15 6-6" />',
+  ultra: '<path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5" /> <path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09" /> <path d="M9 12a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.4 22.4 0 0 1-4 2z" /> <path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 .05 5 .05" />',
+  brain: '<path d="M12 18V5" /> <path d="M15 13a4.17 4.17 0 0 1-3-4 4.17 4.17 0 0 1-3 4" /> <path d="M17.707 6.294A3 3 0 1 0 12 5a3 3 0 1 0-5.707 1.294" /> <path d="M17.996 5.125a4 4 0 0 1 2.526 5.77" /> <path d="M18 18a4 4 0 0 0 2-7.465" /> <path d="M19.967 17.482a4 4 0 1 1-7.967.517 4 4 0 1 1-7.967-.517" /> <path d="M6 18a4 4 0 0 1-2-7.465" /> <path d="M6.004 5.125a4 4 0 0 0-2.526 5.77" />',
+  shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" /> <path d="m9 12 2 2 4-4" />',
+  logout: '<path d="m16 17 5-5-5-5" /> <path d="M21 12H9" /> <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />',
+  globe: '<circle cx="12" cy="12" r="10" /> <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" /> <path d="M2 12h20" />',
+  fileDiff: '<path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" /> <path d="M9 10h6" /> <path d="M12 13V7" /> <path d="M9 17h6" />',
+  fileCode: '<path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" /> <path d="M14 2v5a1 1 0 0 0 1 1h5" /> <path d="M10 12.5 8 15l2 2.5" /> <path d="m14 12.5 2 2.5-2 2.5" />',
+  search: '<path d="m21 21-4.34-4.34" /> <circle cx="11" cy="11" r="8" />',
+  todo: '<path d="M13 5h8" /> <path d="M13 12h8" /> <path d="M13 19h8" /> <path d="m3 17 2 2 4-4" /> <rect x="3" y="4" width="6" height="6" rx="1" />',
+  bot: '<path d="M12 8V4H8" /> <rect width="16" height="12" x="4" y="8" rx="2" /> <path d="M2 14h2" /> <path d="M20 14h2" /> <path d="M15 13v2" /> <path d="M9 13v2" />',
+  compare: '<circle cx="18" cy="18" r="3" /> <circle cx="6" cy="6" r="3" /> <path d="M13 6h3a2 2 0 0 1 2 2v7" /> <path d="M11 18H8a2 2 0 0 1-2-2V9" />',
+  split: '<rect width="18" height="18" x="3" y="3" rx="2" /> <path d="M12 3v18" />',
+  wrap: '<path d="m16 16-3 3 3 3" /> <path d="M3 12h14.5a1 1 0 0 1 0 7H13" /> <path d="M3 19h6" /> <path d="M3 5h18" />',
+  external: '<path d="M15 3h6v6" /> <path d="M10 14 21 3" /> <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />',
+  spinner: '<path d="M21 12a9 9 0 1 1-6.219-8.56" />',
+  ok: '<circle cx="12" cy="12" r="10" /> <path d="m16 9-5.5 5.5L8 12" />',
+  fail: '<circle cx="12" cy="12" r="10" /> <path d="m15 9-6 6" /> <path d="m9 9 6 6" />',
+  warnCircle: '<circle cx="12" cy="12" r="10" /> <line x1="12" x2="12" y1="8" y2="12" /> <line x1="12" x2="12.01" y1="16" y2="16" />',
+  message: '<path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z" />',
+  history: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" /> <path d="M3 3v5h5" /> <path d="M12 7v5l4 2" />',
+  arrowDown: '<path d="M12 5v14" /> <path d="m19 12-7 7-7-7" />',
+  folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />',
+  fileSearch: '<path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" /> <path d="M14 2v5a1 1 0 0 0 1 1h5" /> <circle cx="11.5" cy="14.5" r="2.5" /> <path d="M13.3 16.3 15 18" />',
+  filePlus: '<path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" /> <path d="M14 2v5a1 1 0 0 0 1 1h5" /> <path d="M9 15h6" /> <path d="M12 18v-6" />',
+  tree: '<path d="M8 5h13" /> <path d="M13 12h8" /> <path d="M13 19h8" /> <path d="M3 10a2 2 0 0 0 2 2h3" /> <path d="M3 5v12a2 2 0 0 0 2 2h3" />',
+  pause: '<rect x="14" y="3" width="5" height="18" rx="1" /> <rect x="5" y="3" width="5" height="18" rx="1" />',
+  play: '<path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z" />',
+  hourglass: '<path d="M5 22h14" /> <path d="M5 2h14" /> <path d="M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22" /> <path d="M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2" />',
+  key: '<path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z" /> <circle cx="16.5" cy="7.5" r=".5" fill="currentColor" />',
   github: '<path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/>',
-  shield: '<path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/>',
-  logout: '<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l-5-5 5-5M5 12h11"/>',
-  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
 };
 function icon(name, cls) {
   return `<svg class="ico ${cls || ''}" viewBox="0 0 24 24" aria-hidden="true">${ICON_PATHS[name] || ICON_PATHS.info}</svg>`;
@@ -1197,7 +1221,9 @@ function sessionRow(s) {
   const el = document.createElement('div');
   el.className = 'row';
   el.innerHTML = `<div class="ic ${s.state || ''}"></div><div class="main"><b></b><small></small></div><div class="side"></div>`;
-  el.querySelector('.ic').textContent = s.state === 'running' ? '✻' : (base(s.cwd) || '?').slice(0, 2).toUpperCase();
+  // What the session is, at a glance: running / needs you / where it lives.
+  const ico = s.state === 'running' ? 'spinner' : (s.state === 'needs-you' || s.state === 'waiting') ? 'hand' : s.kind === 'terminal' ? 'terminal' : s.kind === 'vscode' ? 'computer' : s.kind === 'phone' ? 'phone' : 'message';
+  el.querySelector('.ic').innerHTML = icon(ico);
   el.querySelector('b').textContent = s.title || 'New session';
   const small = el.querySelector('small');
   if (multi()) { const chip = document.createElement('span'); chip.className = 'host-chip'; chip.textContent = hostName(s.hostId); small.appendChild(chip); }
@@ -1428,19 +1454,16 @@ function viewImage(url) {
 }
 
 function eventRow(b) {
-  const el = document.createElement(b.kind === 'peer' || b.kind === 'compact' ? 'details' : 'div');
-  el.className = 'evt evt-' + b.kind;
-  const head = document.createElement(el.tagName === 'DETAILS' ? 'summary' : 'div');
-  head.className = 'evt-h';
-  const ico = { peer: 'reply', task: b.status === 'failed' ? 'x' : b.status === 'stopped' ? 'stop' : 'check', stdout: 'terminal', stderr: 'alert', compact: 'compact' }[b.kind] || 'info';
+  const ico = { peer: 'message', task: b.status === 'failed' ? 'fail' : b.status === 'stopped' ? 'stop' : 'ok', stdout: 'terminal', stderr: 'alert', compact: 'compact', doc: 'file', other: 'info' }[b.kind] || 'info';
+  const expandable = b.kind === 'peer' || b.kind === 'compact';
+  const el = stepEl('evt evt-' + b.kind + (b.kind === 'task' ? (b.status === 'failed' ? ' err' : ' ok') : ''), ico, expandable);
   const label = b.kind === 'peer' ? `Message from ${b.name ? '@' + b.name : agentLabel(b.from)}` : b.kind === 'task' ? b.text : b.kind === 'compact' ? 'Conversation compacted' : b.text;
-  head.innerHTML = '<span class="evt-i"></span><span class="evt-t"></span>';
-  head.querySelector('.evt-i').innerHTML = icon(ico);
-  head.querySelector('.evt-t').textContent = label;
-  if (b.kind === 'peer' && !b.name) { el.dataset.from = b.from; }
-  el.appendChild(head);
-  if (b.kind === 'peer' || b.kind === 'compact') { const body = document.createElement('div'); body.className = 'md evt-b'; body.innerHTML = md(b.text); el.appendChild(body); if (b.kind === 'peer') el.open = true; }
-  if (b.kind === 'task' && b.toolUseId) { el.classList.add('tappable'); el.onclick = () => openAgent(b.toolUseId); }
+  el.querySelector('.tn').textContent = label;
+  if (b.kind === 'peer' && !b.name) el.dataset.from = b.from;
+  const body = el.querySelector('.tb');
+  if (expandable) { body.innerHTML = `<div class="md ${b.kind === 'compact' ? 'small' : ''}">${md(b.text)}</div>`; if (b.kind === 'peer') el.open = true; }
+  else body.remove();
+  if (b.kind === 'task' && b.toolUseId) { el.classList.add('tappable'); el.onclick = () => openAgent(b.toolUseId); el.querySelector('.meta').innerHTML = icon('chevron'); }
   if (b.kind === 'stdout' || b.kind === 'stderr') el.classList.add('mono');
   return el;
 }
@@ -1473,10 +1496,10 @@ function renderBlock(e, b) {
   }
   if (b.t === 'text') { const el = document.createElement('div'); el.className = 'm md'; el.innerHTML = md(b.text); return el; }
   if (b.t === 'thinking') {
-    const el = document.createElement(b.text ? 'details' : 'div'); el.className = 'think';
-    const label = b.ms ? `Thought for ${Math.max(1, Math.round(b.ms / 1000))}s` : 'Thought process';
-    el.innerHTML = b.text ? `<summary>${label}</summary><div class="md"></div>` : `<span class="think-l">${label}</span>`;
-    if (b.text) el.querySelector('.md').innerHTML = md(b.text);
+    const el = stepEl('think', 'brain', !!b.text);
+    el.querySelector('.tn').textContent = b.redacted ? 'Thought (hidden by the model)' : b.ms ? `Thought for ${Math.max(1, Math.round(b.ms / 1000))}s` : 'Thought';
+    if (b.text) el.querySelector('.tb').innerHTML = `<div class="md small">${md(b.text)}</div>`;
+    else el.querySelector('.tb').remove();
     return el;
   }
   if (b.t === 'tool_use') return toolNode(b);
@@ -1514,8 +1537,8 @@ function onDelta(d) {
   if (!w) { w = document.createElement('div'); w.className = 'draft-wrap'; feed.appendChild(w); }
   if (d.k === 'thinking') {
     let t = w.querySelector('.think');
-    if (!t) { t = document.createElement('details'); t.className = 'think'; t.innerHTML = '<summary>Thinking…</summary><div class="md"></div>'; w.prepend(t); }
-    t.querySelector('.md').textContent = S.draft.thinking.slice(-1500);
+    if (!t) { t = stepEl('think run', 'brain', true); t.querySelector('.tn').textContent = 'Thinking…'; t.querySelector('.tb').innerHTML = '<div class="md small"></div>'; w.prepend(t); }
+    t.querySelector('.tb .md').textContent = S.draft.thinking.slice(-1500);
   } else {
     let t = w.querySelector('.draft');
     if (!t) { t = document.createElement('div'); t.className = 'm md draft'; w.appendChild(t); }
@@ -1553,16 +1576,22 @@ function toolSummary(name, i) {
   }
 }
 function short(p) { if (!p) return ''; const parts = String(p).split('/'); return parts.length > 3 ? '…/' + parts.slice(-2).join('/') : p; }
-function prettyTool(n) { const m = String(n).match(/^mcp__(.+?)__(.+)$/); return m ? `${m[2]} (${m[1].replace(/^plugin_/, '').slice(0, 18)})` : n; }
+function prettyTool(n) {
+  const m = String(n).match(/^mcp__(.+?)__(.+)$/);
+  if (!m) return n;
+  // "mcp__Claude_Browser__browser_batch" -> "Claude Browser · browser batch"; random server ids stay short.
+  let server = m[1].replace(/^plugin_[^_]+_/, '').replace(/^plugin_/, '').replace(/[_-]+/g, ' ');
+  if (/^[0-9a-f]{8} ?[0-9a-f]{4}/i.test(server)) server = 'MCP';
+  return `${server.slice(0, 24)} · ${m[2].replace(/_/g, ' ')}`;
+}
 
 function agentCard(b) {
   const i = b.input || {};
-  const el = document.createElement('div');
-  el.className = 'agent-card tappable';
+  const el = stepEl('agent-card tappable', 'bot', false);
   el.dataset.tool = b.id; el.dataset.agent = b.id;
-  el.innerHTML = '<span class="bullet"></span><div class="ac-main"><b></b><small></small></div><span class="ac-st"></span>';
-  el.querySelector('b').textContent = i.description || 'Agent';
-  el.querySelector('small').textContent = [i.subagent_type || 'agent', i.model ? modelName(i.model) : null, i.run_in_background ? 'background' : null].filter(Boolean).join(' · ');
+  el.querySelector('.tn').textContent = i.description || 'Agent';
+  el.querySelector('.ta').textContent = [i.subagent_type || 'agent', i.model ? modelName(i.model) : null, i.run_in_background ? 'background' : null].filter(Boolean).join(' · ');
+  el.querySelector('.tb').remove();
   el.onclick = () => openAgent(b.id);
   paintAgentCard(el);
   return el;
@@ -1571,100 +1600,11 @@ function paintAgentCard(el) {
   const a = (S.agents || []).find(x => x.toolUseId === el.dataset.agent);
   const st = a ? a.status : (S.toolResults.has(el.dataset.agent) ? 'completed' : 'running');
   el.classList.toggle('run', st === 'running'); el.classList.toggle('ok', st === 'completed'); el.classList.toggle('err', st === 'failed' || st === 'killed');
-  const usage = a && a.usage ? ` · ${fmtTok(a.usage.total_tokens)} tok · ${a.usage.tool_uses} tools` : '';
-  el.querySelector('.ac-st').textContent = (a ? statusLabel(a) : st === 'running' ? 'Working' : 'Finished') + usage;
+  const usage = a && a.usage ? `${fmtTok(a.usage.total_tokens)} tok` : '';
+  el.querySelector('.meta').textContent = [a ? statusLabel(a) : st === 'running' ? 'Working' : 'Finished', usage].filter(Boolean).join(' · ');
 }
 
-function toolNode(b) {
-  if (b.name === 'Agent' || b.name === 'Task') return agentCard(b);
-  const el = document.createElement('details');
-  el.className = 'tool run';
-  el.dataset.tool = b.id;
-  el.innerHTML = `<summary><span class="bullet"></span><span class="tn"></span><span class="ta"></span><span class="chev"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></summary><div class="tb"></div>`;
-  el.querySelector('.tn').textContent = prettyTool(b.name);
-  const ta = el.querySelector('.ta');
-  ta.textContent = toolSummary(b.name, b.input) || '';
-  // Like the VS Code panel: a Bash call is titled by what it does, in plain text; the command is inside.
-  if (b.name === 'Bash' && b.input && b.input.description) ta.classList.add('plain');
-  const delta = editDelta(b.name, b.input);
-  if (delta) { const d = document.createElement('span'); d.className = 'tdelta'; d.innerHTML = `${delta.add ? `<i class="a">+${delta.add}</i>` : ''}${delta.del ? `<i class="d">−${delta.del}</i>` : ''}`; ta.after(d); }
-  el.querySelector('.tb').appendChild(toolInputView(b.name, b.input));
-  if (b.name === 'TodoWrite') el.open = true;
-  const r = S.toolResults.get(b.id);
-  if (r) fillToolResult(el, r);
-  return el;
-}
-function fillToolResult(node, r) {
-  if (node.classList.contains('agent-card')) { paintAgentCard(node); return; }
-  node.classList.remove('run');
-  node.classList.add(r.isError ? 'err' : 'ok');
-  const body = node.querySelector('.tb');
-  const old = body.querySelector('pre.out.result'); if (old) old.remove();
-  if (r.images && r.images.length && !body.querySelector('.tool-imgs')) {
-    const box = document.createElement('div'); box.className = 'tool-imgs';
-    for (const im of r.images) box.appendChild(imageEl(im.ref));
-    body.appendChild(box);
-    node.open = true;   // images are worth seeing right away, like in VS Code
-  }
-  const io = body.querySelector('.io');
-  if (io) {
-    const old2 = io.querySelector('.io-out'); if (old2) old2.remove();
-    if (r.text && r.text.trim()) {
-      const row = document.createElement('div'); row.className = 'io-row io-out' + (r.isError ? ' err' : '');
-      row.innerHTML = '<span class="io-l">OUT</span><pre></pre>'; row.querySelector('pre').textContent = r.text;
-      io.appendChild(row);
-    }
-    return;
-  }
-  if (r.text && r.text.trim()) { const pre = document.createElement('pre'); pre.className = 'out result' + (r.isError ? ' err' : ''); pre.textContent = r.text; body.appendChild(pre); }
-}
-/** Lines added/removed by an edit, for the tool title (VS Code shows "Added 10 lines"). */
-function editDelta(name, i) {
-  i = i || {};
-  const lines = t => (t ? String(t).split('\n').length : 0);
-  if (name === 'Edit') return { add: lines(i.new_string), del: lines(i.old_string) };
-  if (name === 'MultiEdit') return (i.edits || []).reduce((a, e) => ({ add: a.add + lines(e.new_string), del: a.del + lines(e.old_string) }), { add: 0, del: 0 });
-  if (name === 'Write') return { add: lines(i.content), del: 0 };
-  return null;
-}
-function toolInputView(name, i) {
-  i = i || {};
-  const wrap = document.createElement('div');
-  if (name === 'Bash' || name === 'BashOutput' || name === 'PowerShell') {
-    // IN / OUT box, as in the VS Code panel. OUT is added when the result arrives.
-    const io = document.createElement('div'); io.className = 'io';
-    const row = document.createElement('div'); row.className = 'io-row';
-    row.innerHTML = '<span class="io-l">IN</span><pre></pre>';
-    row.querySelector('pre').textContent = i.command || i.bash_id || '';
-    io.appendChild(row); wrap.appendChild(io);
-    return wrap;
-  }
-  if (name === 'Edit') { wrap.appendChild(diffView(i.file_path, i.old_string, i.new_string)); return wrap; }
-  if (name === 'MultiEdit') { for (const ed of i.edits || []) wrap.appendChild(diffView(i.file_path, ed.old_string, ed.new_string)); return wrap; }
-  if (name === 'Write') { wrap.appendChild(diffView(i.file_path, '', i.content || '')); return wrap; }
-  if (name === 'TodoWrite') {
-    const ul = document.createElement('ul'); ul.className = 'todos';
-    for (const t of i.todos || []) { const li = document.createElement('li'); li.className = t.status; li.textContent = (t.status === 'completed' ? '✓ ' : t.status === 'in_progress' ? '› ' : '○ ') + (t.content || t.activeForm || ''); ul.appendChild(li); }
-    wrap.appendChild(ul); return wrap;
-  }
-  if (name === 'ExitPlanMode' && i.plan) { wrap.className = 'md'; wrap.innerHTML = md(i.plan); return wrap; }
-  const pre = document.createElement('pre'); pre.className = 'out'; pre.textContent = JSON.stringify(i, null, 2); wrap.appendChild(pre);
-  return wrap;
-}
-function diffView(file, a, b) {
-  const el = document.createElement('div'); el.className = 'diff';
-  const add = (cls, text) => { const d = document.createElement('div'); d.className = cls; d.textContent = text; el.appendChild(d); };
-  add('hdr', short(file || ''));
-  const A = (a || '').split('\n'), B = (b || '').split('\n');
-  let s = 0; while (s < A.length && s < B.length && A[s] === B[s]) s++;
-  let ea = A.length - 1, eb = B.length - 1;
-  while (ea >= s && eb >= s && A[ea] === B[eb]) { ea--; eb--; }
-  for (let k = Math.max(0, s - 2); k < s; k++) add('', '  ' + A[k]);
-  if (a) for (let k = s; k <= ea; k++) add('del', '- ' + A[k]);
-  for (let k = s; k <= eb; k++) add('add', '+ ' + B[k]);
-  for (let k = ea + 1; k <= Math.min(A.length - 1, ea + 2); k++) add('', '  ' + A[k]);
-  return el;
-}
+// toolNode, fillToolResult, editDelta, toolInputView and the diff viewer live in render.js.
 
 // ================================================================== agents
 async function loadAgents(all) {
@@ -1681,8 +1621,9 @@ function onAgents(d) {
   if (S.agentsAll && !d.all) { clearTimeout(S.agentsAllT); S.agentsAllT = setTimeout(() => loadAgents(true), 400); return; }
   S.agents = d.agents || [];
   S.agentsEarlier = d.earlier || 0;
-  document.querySelectorAll('#feed .evt-peer[data-from]').forEach(n => { const t = n.querySelector('.evt-t'); if (t) t.textContent = 'Message from ' + agentLabel(n.dataset.from); });
+  document.querySelectorAll('#feed .evt-peer[data-from]').forEach(n => { const t = n.querySelector('.tn'); if (t) t.textContent = 'Message from ' + agentLabel(n.dataset.from); });
   document.querySelectorAll('#feed .agent-card').forEach(paintAgentCard);
+  document.querySelectorAll('#feed .step.workflow').forEach(paintWorkflowStep);
   renderAgentChip();
   if (S.agentSheet === 'map') openAgentMap(true);
   else if (S.agentSheet && S.agentSheet.startsWith('agent:')) openAgent(S.agentSheet.slice(6), true);
@@ -1712,31 +1653,20 @@ function statusLabel(a) {
 function openAgentMap(refresh) {
   const s = sessionInfo(S.hostId, S.sid) || {};
   const list = S.agents || [];
-  const agents = list.filter(a => !a.taskType || a.taskType === 'agent' || a.taskType === 'local_agent' || a.subagentType);
-  const tasks = list.filter(a => !agents.includes(a));
+  const agents = list.filter(isAgentTask);
+  const tasks = list.filter(a => !isAgentTask(a) && !isWorkflowTask(a));
   const working = agents.filter(a => a.status === 'running').length;
   S.agentSheet = 'map';
   openSheet(b => {
-    const sub = [`${agents.length} agent${agents.length === 1 ? '' : 's'}`, working ? `${working} working` : null, tasks.length ? `${tasks.length} running in the background` : null].filter(Boolean).join(' · ');
-    b.innerHTML = `<h2>Agent map</h2><p class="sub">${sub}${S.agentsAll ? ' · whole session' : ' · since the last compaction'}</p><div class="opt-list" id="am"></div>`;
-    const box = b.querySelector('#am');
-    const row = (dot, title, sub, fn, indent) => {
-      const r = document.createElement('div'); r.className = 'opt-row';
-      r.innerHTML = `<span class="sdot ${dot}"></span><div class="main"><b></b><small></small></div>${fn ? '<span class="check" style="visibility:visible">›</span>' : ''}`;
-      if (indent) r.style.paddingLeft = (14 + indent * 18) + 'px';
-      r.querySelector('b').textContent = title; r.querySelector('small').textContent = sub;
-      if (fn) r.onclick = fn;
-      box.appendChild(r);
-    };
-    row(s.state === 'running' ? 'run' : 'ok', s.title || 'Main agent', [modelName(s.model), 'main agent'].filter(Boolean).join(' · '));
-    for (const a of agents) row(statusDot(a.status), a.description, agentMeta(a), () => openAgent(a.toolUseId || a.id), Math.min(a.depth || 1, 3));
+    const sub = [`${agents.length} agent${agents.length === 1 ? '' : 's'}`, working ? `${working} working` : null, S.agentsAll ? 'whole session' : 'since the last compaction'].filter(Boolean).join(' · ');
+    b.innerHTML = `<h2>Agent map</h2><p class="sub">${sub}</p>${agentMapHtml(list, s)}`;
     if (S.agentsEarlier && !S.agentsAll) {
-      const more = document.createElement('button'); more.className = 'btn soft wide'; more.style.marginTop = '10px';
+      const more = document.createElement('button'); more.className = 'btn soft wide'; more.style.marginTop = '12px';
       more.textContent = `Show ${S.agentsEarlier} earlier agent${S.agentsEarlier === 1 ? '' : 's'}`;
       more.onclick = () => { more.disabled = true; more.textContent = 'Loading…'; loadAgents(true); };
       b.appendChild(more);
     } else if (S.agentsAll) {
-      const less = document.createElement('button'); less.className = 'btn soft wide'; less.style.marginTop = '10px';
+      const less = document.createElement('button'); less.className = 'btn soft wide'; less.style.marginTop = '12px';
       less.textContent = 'Show only the current part of the conversation';
       less.onclick = () => { S.agentsAll = false; loadAgents(false); };
       b.appendChild(less);
@@ -1751,7 +1681,6 @@ function openAgentMap(refresh) {
         tb.appendChild(r);
       }
     }
-    if (!list.length) { const e = document.createElement('p'); e.className = 'sub'; e.textContent = 'Agents and tasks show here while they run.'; b.appendChild(e); }
   });
 }
 
@@ -1760,7 +1689,7 @@ function openAgent(key, refresh) {
   if (!a) { if (!refresh) { loadAgents(true).then(() => { if ((S.agents || []).some(x => x.toolUseId === key || x.id === key)) openAgent(key, true); else toast('Agent details are not available yet'); }); } return; }
   S.agentSheet = 'agent:' + key;
   openSheet(b => {
-    b.innerHTML = `<div class="sheet-back"><button class="iconbtn" aria-label="Back"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button><h2></h2></div><p class="sub" id="ag-sub"></p><div id="ag-sum" class="md"></div><details class="think" id="ag-prompt"><summary>Prompt</summary><div class="md"></div></details><div class="actions"><button class="btn primary" id="ag-open">Open transcript</button></div>`;
+    b.innerHTML = `<div class="sheet-back"><button class="iconbtn" aria-label="Back">${icon('back')}</button><h2></h2></div><p class="sub" id="ag-sub"></p><div id="ag-sum" class="md"></div><details class="think" id="ag-prompt"><summary>Prompt</summary><div class="md"></div></details><div class="actions"><button class="btn primary" id="ag-open">Open transcript</button></div>`;
     b.querySelector('h2').textContent = a.description;
     b.querySelector('.sheet-back button').onclick = () => openAgentMap();
     b.querySelector('#ag-sub').textContent = [statusLabel(a), a.subagentType, a.model ? modelName(a.model) : null, a.background ? 'background' : null, a.depth > 1 ? 'spawned by an agent' : 'spawned by the main agent', a.usage ? `${fmtTok(a.usage.total_tokens)} tokens · ${a.usage.tool_uses} tool uses · ${fmtDur(a.usage.duration_ms)}` : null, a.lastTool ? 'last: ' + a.lastTool : null].filter(Boolean).join(' · ');
@@ -1776,7 +1705,7 @@ async function openAgentTranscript(a) {
   closeSheet();
   const v = document.createElement('section');
   v.className = 'view sub-view';
-  v.innerHTML = `<header class="topbar session-bar"><button class="iconbtn" aria-label="Back"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button><div class="s-head"><b></b><small></small></div><span style="width:40px"></span></header><main class="scroll sub-feed"><div class="sys">Loading…</div></main>`;
+  v.innerHTML = `<header class="topbar session-bar"><button class="iconbtn" aria-label="Back">${icon('back')}</button><div class="s-head"><b></b><small></small></div><span style="width:40px"></span></header><main class="scroll sub-feed"><div class="sys">Loading…</div></main>`;
   v.querySelector('b').textContent = a.description;
   v.querySelector('small').textContent = agentMeta(a);
   const close = () => { v.remove(); S.subView = null; };
@@ -1820,6 +1749,8 @@ function pendingCard(p, withWhere) {
     const plan = p.tool === 'ExitPlanMode';
     card.innerHTML = `<div class="ch"><b>${plan ? 'Accept this plan?' : 'Allow ' + esc(prettyTool(p.tool)) + '?'}</b><span class="badge needs-you">${plan ? 'Plan' : 'Permission'}</span></div>${whereHtml}<div class="detail"></div><div class="choices"></div><div class="instead"><input placeholder="Tell Claude what to do instead"><button class="iconbtn sendi" aria-label="Send">${icon('send')}</button></div>`;
     const detail = card.querySelector('.detail');
+    const why = p.input && (p.input.description || (p.tool === 'Edit' || p.tool === 'Write' || p.tool === 'MultiEdit' ? short(p.input.file_path || '') : ''));
+    if (why && !plan) { const d = document.createElement('div'); d.className = 'pdesc'; d.textContent = why; detail.appendChild(d); }
     if (p.reason) { const r = document.createElement('div'); r.className = 'reason'; r.textContent = p.reason; detail.appendChild(r); }
     if (plan) { const d = document.createElement('div'); d.className = 'plan md'; d.innerHTML = md((p.input && p.input.plan) || ''); detail.appendChild(d); }
     else detail.appendChild(toolInputView(p.tool, p.input));
@@ -1996,13 +1927,47 @@ function pickCommand(c) {
 function hidePalette() { $('#palette').hidden = true; palIndex = 0; }
 
 // ================================================================== sheets
+/** A small confirmation sheet; resolves true when the user confirms. */
+function confirmSheet({ title, body, confirm, warn }) {
+  return new Promise(resolve => {
+    let done = false;
+    const finish = v => { if (done) return; done = true; closeSheet(); resolve(v); };
+    openSheet(b => {
+      b.innerHTML = `<h2></h2><p class="sub confirm-body"></p><div class="actions"><button class="btn soft" data-no>Cancel</button><button class="btn ${warn ? 'warn' : 'accent'}" data-yes></button></div>`;
+      b.querySelector('h2').textContent = title;
+      b.querySelector('.confirm-body').textContent = body;
+      b.querySelector('[data-yes]').textContent = confirm;
+      b.querySelector('[data-yes]').onclick = () => finish(true);
+      b.querySelector('[data-no]').onclick = () => finish(false);
+    });
+    S.onSheetClose = () => finish(false);
+  });
+}
 function openSheet(build) { const body = $('#sheet-body'); body.innerHTML = ''; build(body); $('#sheet').hidden = false; }
-function closeSheet() { $('#sheet').hidden = true; S.agentSheet = null; }
+function closeSheet() { $('#sheet').hidden = true; S.agentSheet = null; const f = S.onSheetClose; S.onSheetClose = null; if (f) f(); }
 
-async function ensureRunning() {
+/**
+ * Menus that need a live session (model, mode, MCP, context, commands) never start one on their own:
+ * the conversation may be open somewhere Tetherline can't see (another app, a terminal without hooks),
+ * and a second Claude process on the same conversation would fork it. Ask first.
+ */
+async function ensureRunning(what) {
   const s = sessionInfo(S.hostId, S.sid) || {};
   if (s.controllable) return true;
   if (s.kind === 'terminal') { toast('This session runs in a terminal. Change its model or mode there.', 'error'); return false; }
+  const vs = !!(S.controls && S.controls.canOpenInVSCode);
+  const rec = (RT.get(S.hostId) || { recent: [] }).recent.find(x => x.id === S.sid) || {};
+  const seen = Math.max(s.mtime || 0, rec.mtime || 0, s.lastEvent || 0);
+  const recent = seen && Date.now() - seen < 5 * 60 * 1000;
+  const when = recent ? (ago(seen) === 'now' ? 'moments ago' : `${ago(seen)} ago`) : '';
+  const ok = await confirmSheet({
+    title: vs ? 'Open this session in VS Code?' : 'Start this session?',
+    body: `${what ? `To ${what}, ` : ''}${vs ? 'Tetherline opens it as a Claude tab in VS Code on' : 'Tetherline resumes it with Claude on'} ${hostName(S.hostId)}.` +
+      (recent ? ` It was active ${when}: if it's still open in another app or a terminal, close it there first so the conversation doesn't split in two.` : ''),
+    confirm: vs ? 'Open in VS Code' : 'Start session',
+    warn: !!recent,
+  });
+  if (!ok) return false;
   try {
     toast(S.controls && S.controls.canOpenInVSCode ? 'Opening in VS Code…' : 'Starting the session…');
     const r = await api('POST', `/api/sessions/${S.sid}/open`);
@@ -2021,7 +1986,7 @@ async function control(action, value) {
 }
 
 async function openModelSheet() {
-  if (!(await ensureRunning())) return;
+  if (!(await ensureRunning('change the model'))) return;
   await refreshControls();
   const c = S.controls || {};
   const sess = sessionInfo(S.hostId, S.sid) || {};
@@ -2083,7 +2048,7 @@ async function openModelSheet() {
 }
 
 async function openModeSheet() {
-  if (!(await ensureRunning())) return;
+  if (!(await ensureRunning('change the mode'))) return;
   const c = S.controls || {};
   const s = sessionInfo(S.hostId, S.sid) || {};
   const current = s.permissionMode || c.permissionMode;
@@ -2166,7 +2131,7 @@ function renameSession() {
 }
 
 async function showMcp() {
-  if (!(await ensureRunning())) return;
+  if (!(await ensureRunning('manage MCP servers'))) return;
   openSheet(b => { b.innerHTML = '<h2>MCP servers</h2><p class="sub">Loading…</p>'; });
   try {
     const r = await control('mcp');
@@ -2185,7 +2150,7 @@ async function showMcp() {
 }
 
 async function showContext() {
-  if (!(await ensureRunning())) return;
+  if (!(await ensureRunning('read the context usage'))) return;
   openSheet(b => { b.innerHTML = '<h2>Context</h2><p class="sub">Loading…</p>'; });
   try {
     const u = await control('context');
@@ -2471,6 +2436,7 @@ function inline(s) {
     .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
   return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[i]}</code>`);
 }
+function unesc(s) { return s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&'); }
 function md(src) {
   const lines = esc(src || '').split('\n');
   let html = '', i = 0;
@@ -2506,7 +2472,7 @@ function md(src) {
       const lang = fence[1]; const buf = []; i++;
       while (i < lines.length && !/^\s*```/.test(lines[i])) buf.push(lines[i++]);
       i++;
-      html += `<div class="code"><div class="code-h"><span>${lang || 'text'}</span><button class="copy" data-copy>Copy</button></div><pre><code>${buf.join('\n')}</code></pre></div>`;
+      html += codeHtml(unesc(buf.join('\n')), lang);
       continue;
     }
     if (/^#{1,6} /.test(l)) { const n = l.match(/^#+/)[0].length; const tagN = Math.min(n + 1, 5); html += `<h${tagN}>${inline(l.replace(/^#+ /, ''))}</h${tagN}>`; i++; continue; }
@@ -2529,13 +2495,7 @@ function md(src) {
   }
   return html;
 }
-// Copy buttons on code blocks (event delegation; works for every rendered message).
-document.addEventListener('click', e => {
-  const b = e.target.closest && e.target.closest('[data-copy]');
-  if (!b) return;
-  const code = b.closest('.code').querySelector('code').textContent;
-  copyText(code);
-});
+// Copy, wrap, fold and split buttons are handled in render.js.
 
 // ================================================================== toasts
 function toast(text, level = 'info') {
@@ -2622,7 +2582,7 @@ function init() {
   $('#s-menu').onclick = openSessionMenu;
   $('#mode-btn').onclick = openModeSheet;
   $('#model-btn').onclick = openModelSheet;
-  $('#cmd-btn').onclick = async () => { if (!S.controls || !S.controls.commands) { if (!(await ensureRunning())) return; await refreshControls(); } const ta = $('#input'); if (!ta.value.startsWith('/')) ta.value = '/'; ta.focus(); updatePalette(); };
+  $('#cmd-btn').onclick = async () => { if (!S.controls || !S.controls.commands) { if (!(await ensureRunning('use slash commands'))) return; await refreshControls(); } const ta = $('#input'); if (!ta.value.startsWith('/')) ta.value = '/'; ta.focus(); updatePalette(); };
   $('#attach-btn').onclick = () => openSheet(b => {
     const item = sheetList(b, 'Add to message', '');
     item('camera', 'Take a photo', 'Use the camera', () => { closeSheet(); $('#cam').click(); });

@@ -1,8 +1,8 @@
 {
   "name": "tetherline",
   "displayName": "Tetherline",
-  "description": "Phone remote for Claude Code. Live-synced with the Claude Code VS Code panel on any provider (Bedrock, Vertex, API): messages, approvals, plans, agents, model, effort, modes and slash commands. Not affiliated with Anthropic.",
-  "version": "0.6.2",
+  "description": "Remote control for Claude Code from your phone, on Amazon Bedrock, Google Vertex AI or the Anthropic API. Live-synced with the Claude Code VS Code panel: approvals with diffs, plans, agent map, model and mode. Self-hosted, end-to-end encrypted. Not affiliated with Anthropic.",
+  "version": "0.7.0",
   "publisher": "tetherline",
   "author": {
     "name": "Deep Kotadiya",
@@ -32,13 +32,17 @@
   ],
   "keywords": [
     "claude code",
-    "remote",
-    "phone",
-    "mobile",
+    "remote control",
+    "claude code remote",
     "bedrock",
-    "vertex",
+    "aws bedrock",
+    "vertex ai",
+    "mobile",
+    "phone",
     "android",
-    "agent"
+    "approvals",
+    "agents",
+    "remote"
   ],
   "extensionKind": [
     "workspace"
@@ -103,7 +107,7 @@
       },
       {
         "command": "tetherline.relayPhones",
-        "title": "Tetherline: Approved Phones (Relay)…"
+        "title": "Tetherline: Approved Phones (Relay)\u2026"
       }
     ],
     "keybindings": [
@@ -160,7 +164,7 @@
           "type": "string",
           "default": "https://relay.tetherline.workers.dev",
           "scope": "machine",
-          "markdownDescription": "Tetherline relay used by **Sign In with GitHub (Use Anywhere)**. The default is the public Tetherline relay; set your own (`https://…`) if you self-host one. The relay only forwards end-to-end encrypted messages; every phone is still approved on this computer."
+          "markdownDescription": "Tetherline relay used by **Sign In with GitHub (Use Anywhere)**. The default is the public Tetherline relay; set your own (`https://\u2026`) if you self-host one. The relay only forwards end-to-end encrypted messages; every phone is still approved on this computer."
         },
         "tetherline.publicUrl": {
           "type": "string",

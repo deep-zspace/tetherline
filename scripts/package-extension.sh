@@ -56,7 +56,7 @@ cat > "$TMP/[Content_Types].xml" <<'XML'
   <Default Extension=".vsixmanifest" ContentType="text/xml"/><Default Extension=".html" ContentType="text/html"/>
   <Default Extension=".css" ContentType="text/css"/><Default Extension=".svg" ContentType="image/svg+xml"/>
   <Default Extension=".png" ContentType="image/png"/><Default Extension=".md" ContentType="text/markdown"/>
-  <Default Extension=".txt" ContentType="text/plain"/><Default Extension=".webmanifest" ContentType="application/manifest+json"/>
+  <Default Extension=".txt" ContentType="text/plain"/><Default Extension=".woff2" ContentType="font/woff2"/><Default Extension=".webmanifest" ContentType="application/manifest+json"/>
 </Types>
 XML
 rm -f "$OUT"; (cd "$TMP" && zip -q -r -X "$OUT" "[Content_Types].xml" extension.vsixmanifest extension)

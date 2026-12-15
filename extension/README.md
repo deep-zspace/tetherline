@@ -1,5 +1,12 @@
 # Tetherline: a phone remote for Claude Code
 
+<p>
+<img src="https://raw.githubusercontent.com/deep-zspace/tetherline/main/docs/screenshots/timeline.jpg" width="24%" alt="Conversation timeline with a diff">
+<img src="https://raw.githubusercontent.com/deep-zspace/tetherline/main/docs/screenshots/approval.jpg" width="24%" alt="Approve a command from the phone">
+<img src="https://raw.githubusercontent.com/deep-zspace/tetherline/main/docs/screenshots/agent-map.jpg" width="24%" alt="Agent map">
+<img src="https://raw.githubusercontent.com/deep-zspace/tetherline/main/docs/screenshots/reply.jpg" width="24%" alt="Markdown and code">
+</p>
+
 Tetherline lets you drive the Claude Code session in VS Code from your phone. It works with **any provider**: Amazon Bedrock, Google Vertex AI or the Anthropic API. It runs on your own machine, so nothing goes through anyone else's servers.
 
 Your phone and the Claude tab in VS Code control the **same session at the same time**. Nothing switches over and there's no hand-back.

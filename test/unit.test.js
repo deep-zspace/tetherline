@@ -187,3 +187,29 @@ test('agent map: resumed agents merge, shell commands are not agents, and the vi
   assert.equal(l.earlier, 1);
   assert.equal(a.list(tp, { all: true }).agents.length, 3);
 });
+
+test('syntax highlighter never changes the text and colours common languages', () => {
+  const H = require('../extension/web/highlight.js');
+  const unhtml = h => h.replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+  const samples = {
+    js: 'const x = await fetch(`/a/${id}`); // c\nfunction f(a) { return a <= 1.5e3 && "s"; }',
+    python: '@dataclass\ndef run(self, n: int) -> None:\n    """doc\n    more"""\n    print(f"{n}")  # c',
+    bash: 'gh secret set RELAY_GITHUB_CLIENT_SECRET -R a/b # note\necho "$HOME" | grep -n foo && x=${Y:-z}',
+    yaml: 'name: CI\non:\n  push: { branches: [main] } # c\nok: true',
+    json: '{"a": 1, "b": [true, null, "s\\"q"]}',
+    cpp: '#include <vector>\nint main() { std::vector<int> v{1,2}; /* c */ return 0; }',
+    diff: '@@ -1,2 +1,2 @@\n-old\n+new\n same',
+    html: '<div class="a" id=x>hi &amp; bye</div><!-- c -->',
+    rust: 'fn main() { let v: Vec<u8> = vec![1]; println!("{}", v.len()); }',
+    sql: "SELECT id, name FROM users WHERE id = 1 AND n = 'x'; -- c",
+    unknown: '<script>alert(1)</script>',
+  };
+  for (const [lang, code] of Object.entries(samples)) {
+    const out = H.highlight(code, lang);
+    assert.equal(unhtml(out), code, lang);
+    assert.ok(!/<script/i.test(out), lang + ' escapes markup');
+  }
+  assert.match(H.highlight('def f(): pass', 'python'), /tk-k">def</);
+  assert.equal(H.langForFile('src/CMakeLists.txt'), 'cmake');
+  assert.equal(H.langForFile('robot.launch'), 'html');
+});

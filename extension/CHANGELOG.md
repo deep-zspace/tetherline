@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.7.0
+
+- **Redesigned app** (see docs/design.md): bundled Instrument Sans and JetBrains Mono, Lucide icons, a 4 px
+  spacing grid and a consistent radius scale.
+- **Conversation timeline:** Claude's steps hang off a rail with status nodes and per-tool icons. Read results keep the
+  file's own line numbers; searches show results grouped by file; long output folds; commands show their exit code.
+- **Syntax highlighting** for about 30 languages, built in (no third-party code), in code blocks, commands, file reads
+  and diffs. Code blocks get a language label, line numbers, a wrap toggle and copy.
+- **Diff viewer:** old/new line numbers, word-level highlights, folded unchanged lines, and a side-by-side view.
+- **Agent map as a tree:** orchestrator → workflows and agents → subagents, with live status, model, time and tokens;
+  a running Workflow shows its agents inline in the conversation.
+- **Approval cards** show what the command is for, and the exact diff or command.
+- **Everything Claude records is shown:** redacted thinking, server-side web search, documents and API errors are no
+  longer dropped. MCP tools have readable names.
+- **Safety:** opening the model, mode, MCP, context or command menus never starts a session by itself any more;
+  it asks first and warns when the conversation was active elsewhere in the last few minutes.
+
 ## 0.6.2
 
 - **History after reopening a session is complete and in order.** Live messages the bridge remembered were

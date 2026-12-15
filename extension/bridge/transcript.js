@@ -123,9 +123,21 @@ function normalize(o, opts = {}) {
         blocks.push(img ? { t: 'image', ...img } : { t: 'text', text: '[image]' });
         break;
       }
+      // Everything else Claude Code records is still shown, never silently dropped.
+      case 'redacted_thinking': blocks.push({ t: 'thinking', text: '', ms: null, redacted: true }); break;
+      case 'server_tool_use': blocks.push({ t: 'tool_use', id: c.id, name: c.name === 'web_search' ? 'WebSearch' : c.name, input: clipInput(c.input), server: true }); break;
+      case 'web_search_tool_result': {
+        const list = Array.isArray(c.content) ? c.content.filter(x => x && x.url).map(x => `${x.title || x.url}\n${x.url}`).join('\n\n') : '';
+        blocks.push({ t: 'tool_result', id: c.tool_use_id, text: clip(list || 'Search results', MAX_RESULT), isError: !!(c.content && c.content.type === 'web_search_tool_result_error') });
+        break;
+      }
+      case 'document': blocks.push({ t: 'event', kind: 'doc', text: (c.title || (c.source && c.source.media_type) || 'Document') + ' attached' }); break;
+      case 'tool_reference': break;
+      default: if (c && c.type) blocks.push({ t: 'event', kind: 'other', text: c.type.replace(/_/g, ' ') }); break;
     }
   }
   if (!blocks.length) return null;
+  if (o.isApiErrorMessage) return { uuid: o.uuid, ts: o.timestamp, role: 'event', mid: null, blocks: [{ t: 'event', kind: 'stderr', text: blocks.filter(x => x.t === 'text').map(x => x.text).join('\n') || 'API error' }] };
   return { uuid: o.uuid, ts: o.timestamp, role: o.type, mid: msg.id || null, blocks };
 }
 

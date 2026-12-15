@@ -2,36 +2,70 @@
 
 <h1 align="center">Tetherline</h1>
 
-<p align="center"><b>A phone remote for Claude Code.</b> Live-synced with the VS Code panel and self-hosted, on any provider.</p>
+<p align="center"><b>Remote control for Claude Code, from your phone.</b><br>
+Works with <b>Amazon Bedrock</b>, <b>Google Vertex AI</b> and the <b>Anthropic API</b>. Live-synced with the VS Code panel. Self-hosted, end-to-end encrypted, open source.</p>
 
 <p align="center">
 <a href="https://github.com/deep-zspace/tetherline/actions/workflows/ci.yml"><img src="https://github.com/deep-zspace/tetherline/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
 <a href="https://github.com/deep-zspace/tetherline/releases"><img src="https://img.shields.io/github/v/release/deep-zspace/tetherline" alt="Release"></a>
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT"></a>
+<a href="https://deep-zspace.github.io/tetherline/"><img src="https://img.shields.io/badge/web%20app-open-f9bb1f" alt="Web app"></a>
 </p>
 
-Claude Code's own Remote Control needs a claude.ai account. Tetherline gives you the same thing for any provider: **Amazon Bedrock, Google Vertex AI or the Anthropic API**. It runs on your computer, so your code and conversations never pass through a third-party server.
+<p align="center">
+<img src="docs/screenshots/home.jpg" width="19%" alt="Home: sessions on your computers">
+<img src="docs/screenshots/timeline.jpg" width="19%" alt="Conversation timeline with a diff">
+<img src="docs/screenshots/approval.jpg" width="19%" alt="Approve a command from the phone">
+<img src="docs/screenshots/agent-map.jpg" width="19%" alt="Agent map with workflows and subagents">
+<img src="docs/screenshots/reply.jpg" width="19%" alt="Markdown, tables and highlighted code">
+</p>
 
-Your phone and the Claude tab in VS Code drive the **same session at the same time**:
+Claude Code's built-in Remote Control needs a claude.ai subscription login. **Tetherline gives you remote control on any provider**, including Claude Code on AWS Bedrock or Vertex, through the copy of Claude Code you already run in VS Code.
 
-- **Messages:**
-  - What you type on the phone appears in the VS Code chat, and the reverse.
-  - Text and thinking stream live.
-  - Markdown, tables, code and images render as they do in VS Code.
-- **Approvals, plans and questions** show the same options as VS Code on both devices. Whichever you answer first wins and the other one closes. The phone notifies you when Claude needs you.
-- **Session controls:**
-  - Model, effort, ultracode, thinking and fast mode.
+Your phone and the Claude tab in VS Code drive **the same session at the same time**. There's nothing to hand over or take back.
+
+- **Watch it work, live.** Replies and thinking stream as they're written. Every step sits on a timeline: commands with their output, file reads with line numbers, edits as real diffs (word-level, split view on wide screens), searches, web lookups, todos.
+- **Approve from anywhere.** Permission prompts, plans and Claude's questions arrive as cards that show exactly what will happen: the command, the diff or the plan. The options are the same as in VS Code ("Yes, and use auto mode", "No, keep planning", "Tell Claude what to do instead"), and you get a notification when Claude needs you.
+- **Full control:**
+  - Model, effort, ultracode, thinking, fast mode and output style.
   - Permission modes: Manual, Accept edits, Plan, Auto and Don't ask.
-  - Output style, slash commands, MCP toggles, context usage, Stop, and sending a task to the background.
-- **Agents:** a live agent map, every agent's transcript, background tasks, and agent hand-backs shown as they are in the panel.
-- **Several computers in one app,** each with its own sessions. Start or reopen a session from the phone, and it opens as a real Claude tab in VS Code.
-- **Input:** voice (Android), camera and photo attachments.
+  - Slash commands, MCP servers, context usage, Stop, and sending a task to the background.
+- **See every agent.** A live agent map shows the orchestrator, workflows, agents and subagents as a tree. Tap any one to read its conversation.
+- **All your computers in one app.** Start or reopen sessions on any of them; each opens as a real Claude tab in VS Code.
+- **Your phone's input:** voice, camera and photos.
 
-```
- Phone / browser ──WebSocket──► Bridge (in VS Code) ◄──unix socket──► tap ◄──stdio──► claude
-   (Tailscale or LAN)              :8765                                ▲              one process
-                                                                        └──── VS Code Claude panel
-```
+## Quick start (2 minutes)
+
+1. **On each computer:** install the VS Code extension from the [latest release](https://github.com/deep-zspace/tetherline/releases/latest):
+   ```bash
+   code --install-extension tetherline-0.7.0.vsix
+   ```
+   Reload VS Code. A **Remote** item appears in the status bar.
+2. **Sign in:** click **Remote** → **Sign In with GitHub (Use Anywhere)**.
+3. **On your phone:** install the Android app (the `.apk` in the release) or open **https://deep-zspace.github.io/tetherline/**, then tap **Sign in with GitHub**.
+4. **Approve the phone once:** check that VS Code and the phone show the same 12-character code, then tap **Allow**.
+
+That's it: no Tailscale, no port forwarding, no IP addresses. Prefer to keep everything on your own network? Pair over Wi-Fi or Tailscale instead (see below).
+
+## How it compares
+
+| | Claude Code Remote Control | Tetherline |
+|---|---|---|
+| Works with Bedrock, Vertex, API keys | No (claude.ai login) | **Yes** |
+| Same live session as the VS Code panel | — | **Yes** |
+| Self-hostable, open source | No | **Yes** (MIT) |
+| End-to-end encrypted relay | — | **Yes**, plus a LAN/Tailscale mode with no relay at all |
+| Android app, web app | Claude app | **Both**, plus several computers in one app |
+
+## FAQ
+
+**Can I control Claude Code from my phone if I use AWS Bedrock?** Yes, that's what Tetherline was built for. It drives your existing Claude Code process, whatever provider it's signed in with.
+
+**Does my code go through your servers?** No. On Wi-Fi or Tailscale the phone talks straight to your computer. With GitHub sign-in the relay only forwards end-to-end encrypted messages: it can't read your code, chats or approvals, and never sees Claude credentials.
+
+**Does it work with Claude Code in the terminal?** VS Code sessions are fully live-synced. Terminal sessions can be mirrored with hooks (**Remote → Mirror terminal sessions**).
+
+**iPhone?** The web app works in Safari and can be added to the home screen. A native iOS app is on the roadmap.
 
 ## Install
 
@@ -42,7 +76,7 @@ There are three parts: the **VS Code extension** on each computer, and on the ph
 Download `tetherline-<version>.vsix` from the [latest release](https://github.com/deep-zspace/tetherline/releases/latest), then:
 
 ```bash
-code --install-extension tetherline-0.5.0.vsix
+code --install-extension tetherline-0.7.0.vsix
 ```
 
 Reload VS Code. Tetherline starts its bridge, turns on live sync for every Claude tab, and adds a **Remote** item to the status bar. Tabs that were already open switch over after their current reply.
@@ -64,7 +98,7 @@ In VS Code, click **Remote** → **Pair a phone**. In the app, enter the address
 
 No Tailscale, no open ports: the computer dials out to a Tetherline relay, and the phone signs in with the same GitHub account.
 
-1. In VS Code, run **Tetherline: Sign In with GitHub (Use Anywhere)** and enter the relay address (self-hosted, see [docs/relay.md](docs/relay.md)). VS Code shows a short code; enter it at `github.com/login/device`.
+1. In VS Code, run **Tetherline: Sign In with GitHub (Use Anywhere)**. It uses the public relay at `relay.tetherline.workers.dev` by default; you can [run your own](docs/relay.md) and set `tetherline.relayUrl`. VS Code shows a short code; enter it at `github.com/login/device`.
 2. On the phone (the hosted web app or the Android app), tap **Sign in with GitHub**.
 3. Approve the phone once: VS Code and the phone show the same 12-character safety code. Check they match, tap **The code matches** on the phone and **Allow** in VS Code.
 
