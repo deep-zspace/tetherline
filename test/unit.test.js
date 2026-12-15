@@ -213,3 +213,11 @@ test('syntax highlighter never changes the text and colours common languages', (
   assert.equal(H.langForFile('src/CMakeLists.txt'), 'cmake');
   assert.equal(H.langForFile('robot.launch'), 'html');
 });
+
+test('the web app declares the same version as the extension (update notices rely on it)', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'extension', 'web', 'index.html'), 'utf8');
+  const v = /<meta name="tetherline-version" content="([^"]+)">/.exec(html);
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'extension', 'package.json'), 'utf8'));
+  assert.ok(v, 'index.html has a tetherline-version meta tag');
+  assert.equal(v[1], pkg.version);
+});

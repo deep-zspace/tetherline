@@ -55,6 +55,10 @@ function sortByTime(entries) {
     .map(x => x.e);
 }
 
+function taskId(v) { const id = String(v || ''); if (!/^[\w:.-]{1,120}$/.test(id)) throw new Error('Unknown task'); return id; }
+
+const BRIDGE_VERSION = (() => { try { return require('../package.json').version; } catch { return null; } })();
+
 const KEY_RE = /^[A-Za-z0-9][\w-]{0,79}$/;
 function isLoopback(addr) { return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1'; }
 function rid() { return crypto.randomBytes(8).toString('hex'); }
@@ -168,6 +172,7 @@ class Bridge extends EventEmitter {
       const m = T.peekMeta(s.transcriptPath);
       s.title = m.best;
       if (!s.cwd) s.cwd = m.cwd;
+      s.source = m.source;
     }
     return s;
   }
@@ -255,6 +260,8 @@ class Bridge extends EventEmitter {
       model: tap ? tap.state.model : o ? o.model : s.model, effort: s.effort,
       permissionMode: tap ? tap.state.permissionMode : o ? o.permissionMode : s.permissionMode,
       cost: o ? o.cost : s.cost, queued: s.queue.length,
+      source: tap ? 'vscode' : o ? 'phone' : s.kind === 'terminal' ? 'terminal' : (s.source || null),
+      suggestion: s.suggestion || null, pendingMessages: (s.cmdQueue || []).filter(q => q.state === 'queued').map(q => ({ uuid: q.uuid, text: q.text })),
       agentsRunning: s.agents ? [...s.agents.tasks.values()].filter(t => t.status === 'running').length : 0,
       applied: s.applied || null, context: s.context || null, cache: s.cache || null, fastMode: s.fastMode || null, outputStyle: s.outputStyle || null,
     };
@@ -270,6 +277,7 @@ class Bridge extends EventEmitter {
 
   snapshot() {
     return {
+      version: BRIDGE_VERSION,
       away: this.away,
       host: os.hostname(),
       hooks: this.hookStatus ? this.hookStatus() : 'unknown',
@@ -583,8 +591,29 @@ class Bridge extends EventEmitter {
           this.broadcastState();
           return;
         }
+        if (msg.type === 'prompt_suggestion') {
+          const s = this.sessions.get(key);
+          if (s) s.suggestion = typeof msg.suggestion === 'string' ? msg.suggestion.slice(0, 500) : null;
+          this.toWatchers('suggestion', { sessionId: key, text: s && s.suggestion });
+          return;
+        }
+        if (msg.type === 'command_lifecycle' && typeof msg.command_uuid === 'string') {
+          const s = this.session(key);
+          s.cmdQueue = s.cmdQueue || [];
+          const item = s.cmdQueue.find(q => q.uuid === msg.command_uuid);
+          if (msg.state === 'queued') { if (item) item.state = 'queued'; else s.cmdQueue.push({ uuid: msg.command_uuid, text: (s.sent && s.sent.get(msg.command_uuid)) || '', state: 'queued' }); }
+          else s.cmdQueue = s.cmdQueue.filter(q => q.uuid !== msg.command_uuid);
+          this.toWatchers('queue', { sessionId: key, items: s.cmdQueue.slice(-20) });
+          return;
+        }
+        if (msg.type === 'rate_limit_event') {
+          const info = msg.rate_limit_info || msg;
+          if (info && (info.status === 'rejected' || info.status === 'allowed_warning')) this.toast(info.status === 'rejected' ? `Rate limit reached${info.resetsAt ? ', resets ' + new Date(info.resetsAt * 1000).toLocaleTimeString() : ''}` : 'Close to the rate limit', info.status === 'rejected' ? 'error' : 'info');
+          return;
+        }
         if (msg.type === 'system') {
           const s = this.sessions.get(key);
+          if (msg.subtype === 'session_title_changed' && s && msg.title && (!msg.session_id || msg.session_id === key)) { s.title = String(msg.title).slice(0, 200); this.broadcastState(); }
           if (msg.subtype === 'compact_boundary') { this.toast('Conversation compacted'); if (s) s.cache = null; }
           if (msg.subtype === 'init' && s) { if (msg.effort) s.effort = msg.effort; if (msg.fast_mode_state) s.fastMode = msg.fast_mode_state; if (msg.output_style) s.outputStyle = msg.output_style; }
           this.trackAgents(key, msg);
@@ -778,7 +807,13 @@ class Bridge extends EventEmitter {
   async sendMessage(key, text, images) {
     const content = buildContent(text, images);
     const tap = this.tapFor(key);
-    if (tap) { await tap.send(text, content); this.broadcastState(); return 'sent'; }
+    if (tap) {
+      const r = await tap.send(text, content);
+      const s = this.session(key);
+      if (r && r.uuid) { s.sent = s.sent || new Map(); s.sent.set(r.uuid, text || '[image]'); if (s.sent.size > 50) s.sent.delete(s.sent.keys().next().value); }
+      if (s.suggestion) { s.suggestion = null; this.toWatchers('suggestion', { sessionId: key, text: null }); }
+      this.broadcastState(); return 'sent';
+    }
     const o = this.ownedFor(key);
     if (o) { o.send(content); this.echoUser(key, text || '[image]', false); this.broadcastState(); return 'sent'; }
     const s = this.session(key);
@@ -853,6 +888,42 @@ class Bridge extends EventEmitter {
         if (!title) throw new Error('Empty title');
         await d.control('rename_session', { title, source: 'remote' }, 10000).catch(() => null);
         s.title = title; this.broadcastState(); return { title };
+      }
+      // ---- what the VS Code panel can do, from the phone (Claude Code control requests)
+      case 'rewind': {
+        const v = value || {};
+        if (typeof v.messageId !== 'string' || !/^[\w-]{8,80}$/.test(v.messageId)) throw new Error('Pick a message to rewind to');
+        return d.control('rewind_files', { user_message_id: v.messageId, dry_run: !!v.dryRun }, 60000);
+      }
+      case 'stop_task': return d.control('stop_task', { task_id: taskId(value) }, 15000);
+      case 'task_output': return d.control('get_task_output', { task_id: taskId(value) }, 15000);
+      case 'side_question': {
+        const q = String(value || '').trim().slice(0, 4000);
+        if (!q) throw new Error('Ask something first');
+        return d.control('side_question', { question: q }, 180000);
+      }
+      case 'queue_cancel': {
+        const id = String(value || '');
+        if (!/^[\w-]{8,80}$/.test(id)) throw new Error('Unknown message');
+        const r = await d.control('cancel_async_message', { message_uuid: id }, 10000);
+        if (r && r.cancelled) { s.cmdQueue = (s.cmdQueue || []).filter(q => q.uuid !== id); this.toWatchers('queue', { sessionId: key, items: s.cmdQueue }); }
+        return r;
+      }
+      case 'usage': return d.control('get_usage', {}, 20000);
+      case 'plan': return d.control('get_plan', {}, 15000);
+      case 'rules': return d.control('list_permission_rules', {}, 15000);
+      case 'hooks': return d.control('get_hooks_listing', {}, 15000);
+      case 'skills': return d.control('get_skills_dialog', {}, 15000);
+      case 'memory': return d.control('get_memory_dialog', {}, 15000);
+      case 'status': return d.control('get_status', {}, 15000);
+      case 'export': return d.control('export_conversation', {}, 30000);
+      case 'mcp_reconnect': {
+        if (!value || typeof value.name !== 'string') throw new Error('Missing server name');
+        return d.control('mcp_reconnect', { serverName: value.name.slice(0, 200) }, 60000);
+      }
+      case 'mcp_auth': {
+        if (!value || typeof value.name !== 'string') throw new Error('Missing server name');
+        return d.control('mcp_authenticate', { serverName: value.name.slice(0, 200) }, 60000);
       }
       case 'release':
         if (isTap) throw new Error('This session lives in VS Code. Close its tab there.');

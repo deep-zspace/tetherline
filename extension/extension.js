@@ -28,6 +28,7 @@ function folders() { return (vscode.workspace.workspaceFolders || []).filter(f =
 // =================================================================== activation
 async function activate(context) {
   ctx = context;
+  setTimeout(checkForUpdate, 20000);
   out = vscode.window.createOutputChannel('Tetherline');
   status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
   status.command = 'tetherline.menu';
@@ -650,3 +651,34 @@ vscode.postMessage({type:'newCode'});
 }
 
 module.exports = { activate, deactivate };
+
+
+// =================================================================== update notice
+/** Once a day: tell the user when a newer Tetherline is on GitHub (until it's on the Marketplace). */
+function checkForUpdate() {
+  const last = ctx.globalState.get('updateCheckedAt') || 0;
+  if (Date.now() - last < 24 * 3600 * 1000) return;
+  ctx.globalState.update('updateCheckedAt', Date.now());
+  const mine = require('./package.json').version;
+  const req = require('https').get('https://api.github.com/repos/deep-zspace/tetherline/releases/latest', { headers: { 'User-Agent': 'tetherline-extension', Accept: 'application/vnd.github+json' }, timeout: 10000 }, res => {
+    let d = ''; res.on('data', c => { d += c; if (d.length > 2e6) req.destroy(); });
+    res.on('end', () => {
+      try {
+        const j = JSON.parse(d);
+        const latest = String(j.tag_name || '').replace(/^v/, '');
+        if (!latest || !newer(latest, mine) || ctx.globalState.get('updateDismissed') === latest) return;
+        vscode.window.showInformationMessage(`Tetherline ${latest} is available (you have ${mine}).`, 'Download', 'Not now').then(a => {
+          if (a === 'Download') vscode.env.openExternal(vscode.Uri.parse('https://github.com/deep-zspace/tetherline/releases/latest'));
+          else if (a === 'Not now') ctx.globalState.update('updateDismissed', latest);
+        });
+      } catch { /* offline or rate limited: try tomorrow */ }
+    });
+  });
+  req.on('error', () => {}); req.on('timeout', () => req.destroy());
+}
+function newer(a, b) {
+  const p = v => String(v).split('-')[0].split('.').map(n => parseInt(n, 10) || 0);
+  const [x, y] = [p(a), p(b)];
+  for (let i = 0; i < 3; i++) { if ((x[i] || 0) > (y[i] || 0)) return true; if ((x[i] || 0) < (y[i] || 0)) return false; }
+  return false;
+}

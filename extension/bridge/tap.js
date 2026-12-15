@@ -226,6 +226,12 @@ function runTap(onSpawned) {
       case 'user':
         bridge.send({ t: 'msg', m });
         return true;
+      // Suggested next prompt, queue state of sent messages, rate limits: the phone shows these too.
+      case 'prompt_suggestion':
+      case 'command_lifecycle':
+      case 'rate_limit_event':
+        bridge.send({ t: 'msg', m });
+        return true;
       default:
         return true;
     }

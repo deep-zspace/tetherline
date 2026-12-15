@@ -211,6 +211,16 @@ function lastCompactTs(file) {
 }
 
 /** Peek at the head of a transcript for title + cwd without reading it all. */
+/** Where a session was started, from Claude Code's `entrypoint` (recorded on every transcript line). */
+function sourceOf(entrypoint) {
+  const e = String(entrypoint || '');
+  if (e === 'claude-vscode' || e.includes('vscode') || e.includes('jetbrains') || e.includes('ide')) return 'vscode';
+  if (e === 'cli' || e === 'terminal') return 'terminal';
+  if (e.includes('desktop')) return 'desktop';
+  if (e.startsWith('sdk')) return 'sdk';
+  return e ? 'other' : null;
+}
+
 /** "<pasted_content …>…</pasted_content>" and similar wrappers read as a short label, like the VS Code panel shows them. */
 function cleanTitle(t) {
   return String(t || '')
@@ -225,10 +235,11 @@ function cleanTitle(t) {
  * then the first prompt. Reads only the first and last 256 KB.
  */
 function peekMeta(file) {
-  const meta = { title: null, cwd: null, customTitle: null, aiTitle: null, summary: null, lastPrompt: null };
+  const meta = { title: null, cwd: null, customTitle: null, aiTitle: null, summary: null, lastPrompt: null, entrypoint: null };
   const scan = (text, fromTail) => {
     for (const o of parseLines(text)) {
       if (!meta.cwd && o.cwd) meta.cwd = o.cwd;
+      if (!meta.entrypoint && typeof o.entrypoint === 'string') meta.entrypoint = o.entrypoint;
       if (o.type === 'custom-title' && o.customTitle) meta.customTitle = o.customTitle;
       if (o.type === 'ai-title' && o.aiTitle) meta.aiTitle = o.aiTitle;
       if (o.type === 'summary' && o.summary) meta.summary = o.summary;
@@ -255,6 +266,7 @@ function peekMeta(file) {
     }
     fs.closeSync(fd);
   } catch { /* ignore */ }
+  meta.source = sourceOf(meta.entrypoint);
   meta.best = cleanTitle(meta.customTitle || meta.aiTitle || meta.summary || meta.title || meta.lastPrompt) || null;
   return meta;
 }
@@ -281,7 +293,7 @@ function listRecent(limit = 40) {
   files.sort((a, b) => b.mtime - a.mtime);
   return files.slice(0, limit).map(x => {
     const m = peekMeta(x.f);
-    return { id: x.id, transcriptPath: x.f, cwd: m.cwd, title: m.best || '(untitled)', mtime: x.mtime };
+    return { id: x.id, transcriptPath: x.f, cwd: m.cwd, title: m.best || '(untitled)', mtime: x.mtime, source: m.source };
   }).filter(x => x.title !== '(untitled)' || x.cwd);
 }
 
@@ -326,4 +338,4 @@ class Tailer {
   close() { clearInterval(this.timer); }
 }
 
-module.exports = { cleanTitle, readTranscript, listRecent, findTranscript, peekMeta, normalize, clipInput, Tailer, PROJECTS_DIR, lastCompactTs };
+module.exports = { sourceOf, cleanTitle, readTranscript, listRecent, findTranscript, peekMeta, normalize, clipInput, Tailer, PROJECTS_DIR, lastCompactTs };

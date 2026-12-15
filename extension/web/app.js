@@ -278,7 +278,16 @@ window.onNativePair = async (base, code) => {
   } catch (e) { toast(e.message, 'error'); }
 };
 
+function clearFeedCache(hostId) {
+  try {
+    const idx = JSON.parse(store.get('cr.feedIdx') || '[]');
+    const keep = [];
+    for (const k of idx) { if (!hostId || k.startsWith('cr.feed:' + hostId + ':')) store.del(k); else keep.push(k); }
+    store.set('cr.feedIdx', JSON.stringify(keep));
+  } catch { /* ignore */ }
+}
 function removeHost(id, revoked) {
+  clearFeedCache(id);
   const r = RT.get(id); if (r && r.es) r.es.close(); RT.delete(id);
   HOSTS = HOSTS.filter(h => h.id !== id); saveHosts();
   if (S.hostId === id) { S.hostId = null; if (S.view === 'session') show('home'); }
@@ -952,7 +961,7 @@ async function relaySignOut({ remote = true, msg = '', quiet = false } = {}) {
   const st = Relay.state;
   Relay.stop();
   Relay.state = null;
-  store.del('cr.relay'); store.del('cr.relayPins'); store.del('cr.relaySeen');
+  store.del('cr.relay'); store.del('cr.relayPins'); store.del('cr.relaySeen'); clearFeedCache();
   if (remote && st) {
     try { await fetch(st.url + '/api/devices/self', { method: 'DELETE', headers: { Authorization: 'Bearer ' + st.token }, cache: 'no-store', credentials: 'omit' }); }
     catch { /* offline: the token is gone from this phone anyway */ }
@@ -988,6 +997,7 @@ function connectHost(h) {
     hello: d => {
       d = d || {};
       r.clientId = d.clientId; r.transport = d.transport;
+      if (laterTasks().some(t => t.hostId === h.id)) setTimeout(() => flushLater(h), 800);
       r.watching = S.hostId === h.id ? S.sid : null;
       // Relay computers keep the name their owner signed in with (the relay's device list).
       if (!h.relay && typeof d.host === 'string' && d.host && d.host !== h.name) { h.name = cleanName(d.host) || h.name; saveHosts(); }
@@ -999,6 +1009,8 @@ function connectHost(h) {
     delta: d => { if (mine(d)) onDelta(d); },
     controls: d => { if (mine(d)) refreshControls(); },
     agents: d => { if (mine(d)) onAgents(d); },
+    suggestion: d => { if (mine(d)) { S.suggestion = d.text || null; renderComposerExtras(); } },
+    queue: d => { if (mine(d)) { S.queueItems = d.items || []; renderComposerExtras(); } },
     'turn-end': d => { if (mine(d)) { clearDraft(); refreshControls(); } notifyFinished(h, d); },
     pending: d => alertPending(h, d),
     toast: d => toast(HOSTS.length > 1 ? `${h.name}: ${d.text}` : d.text, d.level),
@@ -1039,7 +1051,7 @@ function renderConn() {
 }
 
 function onState(hostId) {
-  if (S.view === 'home') renderHome();
+  if (S.view === 'home' || WIDE.matches) renderHome();
   if (S.view === 'session' && hostId === S.hostId) {
     const s = sessionInfo(S.hostId, S.sid) || {};
     if (s.state === 'running' && S.prevState !== 'running') S.turnStart = Date.now();
@@ -1051,9 +1063,15 @@ function onState(hostId) {
 }
 
 // ================================================================== views
-function show(v) {
+// Wide screens (tablet landscape, desktop, the VS Code panel) show the session list beside the conversation.
+const WIDE = window.matchMedia ? matchMedia('(min-width: 900px)') : { matches: false, addEventListener() {} };
+function applyWide() { document.documentElement.classList.toggle('wide', WIDE.matches); if (S.view) show(S.view === 'session' && !S.sid ? 'home' : S.view, true); }
+function show(v, keep) {
   S.view = v;
   for (const id of ['setup', 'home', 'session']) $('#v-' + id).hidden = id !== v;
+  $('#v-empty').hidden = !(WIDE.matches && v === 'home');
+  if (WIDE.matches && v === 'session') renderHome();
+  if (keep) return;
   if (v === 'home') { S.sid = null; S.hostId = null; S.controls = null; clearDraft(); watchSession(); loadRecent(); renderHome(); renderConn(); }
   if (v === 'setup') renderSetup();
   closeSheet();
@@ -1092,24 +1110,95 @@ function renderHome() {
   const pend = allPending().filter(p => vis.has(p.hostId));
   $('#needs-sec').hidden = !pend.length;
   syncCards($('#needs'), pend, true);
-
-  const live = $('#live'); live.innerHTML = '';
-  const sessions = states.flatMap(({ h, r }) => (r.state ? r.state.sessions : []).filter(s => s.live && s.state !== 'ended').map(s => ({ ...s, hostId: h.id })))
-    .sort((a, b) => rank(a) - rank(b) || b.lastEvent - a.lastEvent);
-  for (const s of sessions) live.appendChild(sessionRow(s));
   renderRelayCards();
-  // Relay computers explain themselves in their own cards above.
+  renderOfflineCards(states);
+  renderUpdateNote();
+
+  const q = ($('#home-q').value || '').trim().toLowerCase();
+  const tab = S.srcTab || 'all';
+  const srcOf = x => x.source || (x.kind === 'phone' ? 'phone' : x.kind) || 'other';
+  const match = x => (!q || `${x.title || ''} ${x.cwd || ''}`.toLowerCase().includes(q)) && (tab === 'all' || srcOf(x) === tab);
+
+  const live = states.flatMap(({ h, r }) => (r.state ? r.state.sessions : []).filter(s => s.live && s.state !== 'ended').map(s => ({ ...s, hostId: h.id })))
+    .sort((a, b) => rank(a) - rank(b) || b.lastEvent - a.lastEvent);
+  const ids = new Set(live.map(s => s.hostId + s.id));
+  const recentAll = states.flatMap(({ h, r }) => r.recent.map(x => ({ ...x, hostId: h.id, lastEvent: x.mtime, state: null })))
+    .filter(x => !ids.has(x.hostId + x.id)).sort((a, b) => b.lastEvent - a.lastEvent).slice(0, 80);
+
+  // Source tabs: only when there's more than one kind of session to tell apart.
+  const counts = {};
+  for (const x of [...live, ...recentAll]) { const k = srcOf(x); counts[k] = (counts[k] || 0) + 1; }
+  const kinds = ['vscode', 'terminal', 'desktop', 'phone', 'sdk', 'other'].filter(k => counts[k]);
+  const tabs = $('#src-tabs');
+  tabs.hidden = kinds.length < 2;
+  if (!tabs.hidden) {
+    tabs.innerHTML = [['all', 'All'], ...kinds.map(k => [k, SOURCE_LABEL[k] || k])].map(([k, l]) => `<button role="tab" class="${tab === k ? 'sel' : ''}" data-src="${k}">${esc(l)}${k !== 'all' ? `<i>${counts[k]}</i>` : ''}</button>`).join('');
+    tabs.querySelectorAll('button').forEach(b => { b.onclick = () => { S.srcTab = b.dataset.src; store.set('cr.srcTab', S.srcTab); renderHome(); }; });
+  }
+
+  // Pinned
+  const pins = pinned();
+  const pinnedList = [...live, ...recentAll].filter(x => pins.has(pinKey(x.hostId, x.id)) && match(x));
+  $('#pin-sec').hidden = !pinnedList.length;
+  const pb = $('#pinned'); pb.innerHTML = ''; for (const x of pinnedList) pb.appendChild(sessionRow(x));
+  const pinnedIds = new Set(pinnedList.map(x => x.hostId + x.id));
+
+  // Running now
+  const liveShown = live.filter(x => match(x) && !pinnedIds.has(x.hostId + x.id));
+  const lb = $('#live'); lb.innerHTML = ''; for (const x of liveShown) lb.appendChild(sessionRow(x));
   const lan = states.filter(x => !x.h.relay);
   const offline = lan.filter(x => !x.r.connected).map(x => x.h.name);
-  $('#live-empty').hidden = !!sessions.length;
-  $('#live-empty').textContent = offline.length && offline.length === states.length ? `Can't reach ${offline.join(', ')}. Is VS Code running?` : 'No active sessions. Start one below, or open Claude in VS Code.';
+  $('#live-empty').hidden = !!liveShown.length;
+  $('#live-sec').hidden = !liveShown.length && !!(q || tab !== 'all');
+  $('#live-empty').textContent = offline.length && offline.length === states.length ? `Can't reach ${offline.join(', ')}.` : 'Nothing running. Start a task below, or open Claude in VS Code.';
 
+  // Recent, grouped by day
   const rec = $('#recent'); rec.innerHTML = '';
-  const ids = new Set(sessions.map(s => s.hostId + s.id));
-  const recent = states.flatMap(({ h, r }) => r.recent.map(x => ({ ...x, hostId: h.id, lastEvent: x.mtime, state: null })))
-    .filter(x => !ids.has(x.hostId + x.id)).sort((a, b) => b.lastEvent - a.lastEvent).slice(0, 30);
-  for (const x of recent) rec.appendChild(sessionRow(x));
+  const recent = recentAll.filter(x => match(x) && !pinnedIds.has(x.hostId + x.id)).slice(0, 40);
+  const dayOf = t => { const now = new Date(); const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime(); return t >= start ? 'Today' : t >= start - 864e5 ? 'Yesterday' : t >= start - 6 * 864e5 ? 'This week' : 'Earlier'; };
+  let cur = null, box = null;
+  for (const x of recent) {
+    const d = dayOf(x.lastEvent);
+    if (d !== cur) { cur = d; const h = document.createElement('h3'); h.className = 'section'; h.textContent = d; rec.appendChild(h); box = document.createElement('div'); box.className = 'rows'; rec.appendChild(box); }
+    box.appendChild(sessionRow(x));
+  }
+  $('#home-empty').hidden = !(q || tab !== 'all') || !!(pinnedList.length + liveShown.length + recent.length);
 }
+
+/** Computers on this network that can't be reached: say so, and offer to queue a task for when they're back. */
+function renderOfflineCards(states) {
+  const box = $('#offline-cards'); box.innerHTML = '';
+  const later = laterTasks();
+  for (const { h, r } of states) {
+    if (h.relay || r.connected) continue;
+    const mine = later.filter(t => t.hostId === h.id);
+    const card = document.createElement('div'); card.className = 'card relay-card offline-card';
+    card.innerHTML = `<div class="ch"><span class="rc-ico">${icon('power')}</span><b></b><span class="rbadge">Offline</span></div><p class="rc-sub">VS Code isn't running there, or the computer is asleep. Tasks you queue start as soon as it's back.</p>${mine.length ? `<div class="later">${mine.map(t => `<div class="later-row">${icon('hourglass')}<span>${esc(t.text.slice(0, 80))}</span><button class="qx" data-later="${esc(t.id)}" aria-label="Remove">${icon('x')}</button></div>`).join('')}</div>` : ''}<div class="actions"><button class="btn soft">Queue a task</button></div>`;
+    card.querySelector('b').textContent = h.name;
+    card.querySelector('.btn').onclick = () => openNewSheet(h.id);
+    card.querySelectorAll('[data-later]').forEach(x => { x.onclick = () => { removeLater(x.dataset.later); renderHome(); }; });
+    box.appendChild(card);
+  }
+}
+
+// ---------------------------------------------------------------- tasks queued for offline computers
+function laterTasks() { try { const l = JSON.parse(store.get('cr.later') || '[]'); return Array.isArray(l) ? l : []; } catch { return []; } }
+function saveLater(l) { store.set('cr.later', JSON.stringify(l.slice(-20))); }
+function queueLater(t) { const l = laterTasks(); l.push({ ...t, id: 't' + Math.random().toString(36).slice(2, 9), at: Date.now() }); saveLater(l); }
+function removeLater(id) { saveLater(laterTasks().filter(t => t.id !== id)); }
+/** A computer came back: start what was queued for it. */
+async function flushLater(h) {
+  for (const t of laterTasks().filter(x => x.hostId === h.id)) {
+    try {
+      await hostApi(h, 'POST', '/api/sessions', { cwd: t.cwd, text: t.text, model: t.model, effort: t.effort, permissionMode: t.permissionMode });
+      removeLater(t.id);
+      toast(`${h.name} is back: started "${t.text.slice(0, 40)}"`);
+      notify('Queued task started', `${h.name}: ${t.text.slice(0, 120)}`);
+    } catch { /* not ready yet: try again on the next reconnect */ }
+  }
+  if (S.view === 'home') renderHome();
+}
+
 function visibleHosts() { const f = store.get('cr.hostFilter'); return f && hostById(f) ? HOSTS.filter(h => h.id === f) : HOSTS; }
 
 /** Home cards for relay computers that aren't usable yet: offline, waiting for approval (with the safety code), refused. */
@@ -1222,13 +1311,16 @@ function sessionRow(s) {
   el.className = 'row';
   el.innerHTML = `<div class="ic ${s.state || ''}"></div><div class="main"><b></b><small></small></div><div class="side"></div>`;
   // What the session is, at a glance: running / needs you / where it lives.
-  const ico = s.state === 'running' ? 'spinner' : (s.state === 'needs-you' || s.state === 'waiting') ? 'hand' : s.kind === 'terminal' ? 'terminal' : s.kind === 'vscode' ? 'computer' : s.kind === 'phone' ? 'phone' : 'message';
+  const src = s.source || s.kind;
+  const ico = s.state === 'running' ? 'spinner' : (s.state === 'needs-you' || s.state === 'waiting') ? 'hand' : sourceIcon(src);
   el.querySelector('.ic').innerHTML = icon(ico);
   el.querySelector('b').textContent = s.title || 'New session';
   const small = el.querySelector('small');
   if (multi()) { const chip = document.createElement('span'); chip.className = 'host-chip'; chip.textContent = hostName(s.hostId); small.appendChild(chip); }
-  small.appendChild(document.createTextNode([base(s.cwd), s.kind ? WHERE[s.kind] : null, s.live && s.model ? modelName(s.model) : null, s.state && s.state !== 'idle' ? STATE_LABEL[s.state] : null].filter(Boolean).join(' · ')));
+  small.appendChild(document.createTextNode([base(s.cwd), SOURCE_LABEL[src] || (s.kind ? WHERE[s.kind] : null), s.live && s.model ? modelName(s.model) : null, s.state && s.state !== 'idle' ? STATE_LABEL[s.state] : null].filter(Boolean).join(' · ')));
+  if (isPinned(s.hostId, s.id)) el.classList.add('pinned');
   el.querySelector('.side').textContent = ago(s.lastEvent);
+  if (S.hostId === s.hostId && S.sid === s.id) el.classList.add('current');
   el.onclick = () => openSession(s.hostId, s.id);
   return el;
 }
@@ -1244,20 +1336,32 @@ async function openSession(hostId, id, keepFeed) {
   S.hostId = hostId; S.sid = id; S.prevState = null;
   if (!sameSession) {
     S.seen = new Set(); S.toolResults = new Map(); S.controls = null; S.images = []; renderAttachments();
+    S.suggestion = undefined; S.queueItems = undefined;
     clearDraft();
     $('#feed').innerHTML = '<div class="sys">Loading…</div>';
     $('#s-pending').innerHTML = ''; $('#s-pending').dataset.ids = '';
   }
   S.view = 'session';
   for (const v of ['setup', 'home', 'session']) $('#v-' + v).hidden = v !== 'session';
+  $('#v-empty').hidden = true;
+  if (WIDE.matches) renderHome();
   closeSheet();
   watchSession();
   renderSession();
   const token = S.loadToken = (S.loadToken || 0) + 1;
   S.loading = true; S.queued = [];
+  // Instant open: show the copy kept on this device while the fresh one loads.
+  let fromCache = false;
+  if (!sameSession) {
+    const cached = readFeedCache(hostId, id);
+    if (cached && cached.length) { $('#feed').innerHTML = ''; addEntries(cached, false); fromCache = true; $('#feed').classList.add('stale'); }
+  }
   try {
     const d = await api('GET', `/api/sessions/${id}/transcript?limit=400`);
     if (token !== S.loadToken || S.sid !== id || S.hostId !== hostId) return;
+    $('#feed').classList.remove('stale');
+    if (fromCache) { S.seen = new Set(); S.toolResults = new Map(); }
+    writeFeedCache(hostId, id, d.entries);
     if (!sameSession) $('#feed').innerHTML = '';
     S.controls = d.controls;
     if (!d.entries.length && !sameSession && !S.queued.length) $('#feed').innerHTML = '<div class="sys">New conversation</div>';
@@ -1271,11 +1375,33 @@ async function openSession(hostId, id, keepFeed) {
     if (!sameSession) scrollFeed(true);
   } catch (e) {
     if (token !== S.loadToken) return;
+    $('#feed').classList.remove('stale');
+    if (fromCache) { S.loading = false; toast(`Showing the copy saved on this device: ${e.message}`); return; }
     S.loading = false;
     const q = S.queued; S.queued = [];
     if (!sameSession) $('#feed').innerHTML = `<div class="sys">${esc(e.message)}</div>`;
     if (q.length) addEntries(q, true);
   }
+}
+
+// ---------------------------------------------------------------- feed cache (instant open)
+const CACHE_MAX_SESSIONS = 12;
+function readFeedCache(hostId, id) {
+  try { const c = JSON.parse(store.get('cr.feed:' + hostId + ':' + id) || 'null'); return c && Array.isArray(c.entries) ? c.entries : null; } catch { return null; }
+}
+function writeFeedCache(hostId, id, entries) {
+  try {
+    let keep = entries.slice(-120), json = JSON.stringify({ at: Date.now(), entries: keep });
+    while (json.length > 600000 && keep.length > 20) { keep = keep.slice(Math.floor(keep.length / 2)); json = JSON.stringify({ at: Date.now(), entries: keep }); }
+    if (json.length > 600000) return;
+    const k = 'cr.feed:' + hostId + ':' + id;
+    store.set(k, json);
+    // Keep only the most recently opened sessions.
+    let idx = []; try { idx = JSON.parse(store.get('cr.feedIdx') || '[]'); } catch { idx = []; }
+    idx = [k, ...idx.filter(x => x !== k)];
+    for (const old of idx.slice(CACHE_MAX_SESSIONS)) store.del(old);
+    store.set('cr.feedIdx', JSON.stringify(idx.slice(0, CACHE_MAX_SESSIONS)));
+  } catch { /* storage full: skip */ }
 }
 
 async function refreshControls() {
@@ -1323,6 +1449,7 @@ function renderSession() {
   renderStrip(s);
   for (const id of ['#mode-btn', '#model-btn', '#cmd-btn']) $(id).disabled = terminal;
   updateSendButton();
+  renderComposerExtras();
   $('#input').placeholder = waiting ? 'Reply to Claude…' : running ? 'Add to the current task…' : 'Reply to Claude…';
 }
 
@@ -1487,6 +1614,8 @@ function renderBlock(e, b) {
     el.className = 'm user' + (e.remote ? ' remote' : '');
     el.dataset.text = b.text.trim();
     if (String(e.uuid).startsWith('local-')) el.dataset.echo = '1';
+    else if (/^[0-9a-f-]{36}$/i.test(String(e.uuid))) el.dataset.uuid = e.uuid;   // Claude's own message id: rewind can target it
+    if (e.ts) el.dataset.ts = e.ts;
     const bub = document.createElement('div'); bub.className = 'bubble';
     if (/^\/\S+/.test(b.text.trim())) { const sp = document.createElement('span'); sp.className = 'cmd'; sp.textContent = b.text.trim(); bub.appendChild(sp); }
     else if (/<pasted_content[\s>]/.test(b.text)) renderPasted(bub, b.text);
@@ -1678,6 +1807,8 @@ function openAgentMap(refresh) {
         const r = document.createElement('div'); r.className = 'opt-row';
         r.innerHTML = `<span class="sdot ${statusDot(t.status)}"></span><div class="main"><b></b><small></small></div>`;
         r.querySelector('b').textContent = t.description; r.querySelector('small').textContent = [TASK_TYPES[t.taskType] || t.taskType || 'task', statusLabel(t), t.usage ? fmtDur(t.usage.duration_ms) : null].filter(Boolean).join(' · ');
+        r.insertAdjacentHTML('beforeend', `<span class="go">${icon('chevron')}</span>`);
+        r.onclick = () => showTaskOutput(t);
         tb.appendChild(r);
       }
     }
@@ -1689,8 +1820,10 @@ function openAgent(key, refresh) {
   if (!a) { if (!refresh) { loadAgents(true).then(() => { if ((S.agents || []).some(x => x.toolUseId === key || x.id === key)) openAgent(key, true); else toast('Agent details are not available yet'); }); } return; }
   S.agentSheet = 'agent:' + key;
   openSheet(b => {
-    b.innerHTML = `<div class="sheet-back"><button class="iconbtn" aria-label="Back">${icon('back')}</button><h2></h2></div><p class="sub" id="ag-sub"></p><div id="ag-sum" class="md"></div><details class="think" id="ag-prompt"><summary>Prompt</summary><div class="md"></div></details><div class="actions"><button class="btn primary" id="ag-open">Open transcript</button></div>`;
+    b.innerHTML = `<div class="sheet-back"><button class="iconbtn" aria-label="Back">${icon('back')}</button><h2></h2></div><p class="sub" id="ag-sub"></p><div id="ag-sum" class="md"></div><details class="think" id="ag-prompt"><summary>Prompt</summary><div class="md"></div></details><div class="actions"><button class="btn warn" id="ag-stop" hidden>Stop agent</button><button class="btn primary" id="ag-open">Open transcript</button></div>`;
     b.querySelector('h2').textContent = a.description;
+    const stopBtn = b.querySelector('#ag-stop');
+    if (a.status === 'running' && a.live) { stopBtn.hidden = false; stopBtn.onclick = () => { stopBtn.disabled = true; stopTask(a); }; }
     b.querySelector('.sheet-back button').onclick = () => openAgentMap();
     b.querySelector('#ag-sub').textContent = [statusLabel(a), a.subagentType, a.model ? modelName(a.model) : null, a.background ? 'background' : null, a.depth > 1 ? 'spawned by an agent' : 'spawned by the main agent', a.usage ? `${fmtTok(a.usage.total_tokens)} tokens · ${a.usage.tool_uses} tool uses · ${fmtDur(a.usage.duration_ms)}` : null, a.lastTool ? 'last: ' + a.lastTool : null].filter(Boolean).join(' · ');
     if (a.summary) b.querySelector('#ag-sum').innerHTML = md(a.summary);
@@ -1855,7 +1988,8 @@ async function sendMessage() {
   } catch (e) { ta.value = text; autosize(ta); updateSendButton(); toast(e.message, 'error'); }
 }
 function interrupt() { if (S.sid) api('POST', `/api/sessions/${S.sid}/stop`).catch(e => toast(e.message, 'error')); }
-function autosize(ta) { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 260) + 'px'; }
+function autosize(ta) {
+  if (ta.id === 'input' && typeof renderComposerExtras === 'function') setTimeout(renderComposerExtras, 0); ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 260) + 'px'; }
 
 // ---------------------------------------------------------------- photos
 async function addImages(files) {
@@ -2087,28 +2221,7 @@ function sheetList(b, title, sub) {
   };
 }
 
-function openSessionMenu() {
-  const s = sessionInfo(S.hostId, S.sid) || {};
-  const where = s.kind || (S.controls && S.controls.where);
-  const terminal = where === 'terminal';
-  openSheet(b => {
-    const item = sheetList(b, s.title || 'Session', [s.cwd, where ? WHERE[where] : null].filter(Boolean).join(' · '));
-    if (!terminal) {
-      item('agents', 'Agent map', `${(S.agents || []).length} agent${(S.agents || []).length === 1 ? '' : 's'} and tasks`, () => openAgentMap());
-      item('gauge', 'Context usage', 'How full the context window is', showContext);
-      item('compact', 'Compact conversation', 'Summarize history to free up context', () => { closeSheet(); quickSend('/compact'); });
-      item('sparkle', 'Model & effort', '', () => openModelSheet());
-      item('plan', 'Permission mode', '', () => openModeSheet());
-      item('plug', 'MCP servers', 'See status, turn servers on or off', showMcp);
-      item('slash', 'Commands & skills', 'Browse slash commands', () => { closeSheet(); $('#cmd-btn').click(); });
-      item('edit', 'Rename', '', renameSession);
-    }
-    if (s.state === 'running' && !terminal) item('toBg', 'Move running command to background', 'Like Ctrl+B in the terminal', async () => { closeSheet(); try { await control('background'); toast('Moved to background'); } catch { /* toasted */ } });
-    if (s.state === 'running' || s.state === 'needs-you') item('stop', 'Stop Claude', 'Interrupt the current turn', () => { closeSheet(); interrupt(); }, 'danger');
-    if (where === 'phone') item('power', 'Close session', 'Stop the Claude process on the bridge', async () => { closeSheet(); try { await control('release'); toast('Closed'); } catch { /* toasted */ } });
-    item('copy', 'Copy session id', S.sid, () => { closeSheet(); copyText(S.sid); });
-  });
-}
+// openSessionMenu lives in features.js.
 
 function copyText(t) {
   if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(t).then(() => toast('Copied')).catch(() => toast(t));
@@ -2141,9 +2254,25 @@ async function showMcp() {
       for (const sv of servers) {
         const on = sv.status !== 'disabled';
         const label = { connected: 'Connected', failed: 'Failed', 'needs-auth': 'Needs sign-in', pending: 'Connecting', disabled: 'Off' }[sv.status] || sv.status;
-        item(sv.status === 'connected' ? 'check' : sv.status === 'failed' ? 'x' : 'plug', sv.name, label + (sv.serverInfo ? ` · ${sv.serverInfo.name} ${sv.serverInfo.version}` : ''), async () => {
+        const row = item(sv.status === 'connected' ? 'check' : sv.status === 'failed' ? 'x' : 'plug', sv.name, label + (sv.serverInfo ? ` · ${sv.serverInfo.name} ${sv.serverInfo.version}` : ''), async () => {
           try { await control('mcp_toggle', { name: sv.name, enabled: !on }); toast(`${sv.name} turned ${on ? 'off' : 'on'}`); showMcp(); } catch { /* toasted */ }
         });
+        // A failing or signed-out server can be fixed from here, like in the VS Code panel.
+        if (sv.status === 'failed' || sv.status === 'needs-auth') {
+          const bt = document.createElement('button'); bt.className = 'link'; bt.textContent = sv.status === 'needs-auth' ? 'Sign in' : 'Reconnect';
+          bt.onclick = async e => {
+            e.stopPropagation(); bt.disabled = true;
+            try {
+              if (sv.status === 'needs-auth') {
+                const r2 = await control('mcp_auth', { name: sv.name });
+                const url = r2 && (r2.authUrl || r2.url || r2.authorizationUrl);
+                if (url && /^https:\/\//.test(url)) { if (NATIVE && NATIVE.openExternal) NATIVE.openExternal(url); else window.open(url, '_blank', 'noopener'); toast('Finish signing in, then come back'); }
+                else toast('Sign-in started on the computer');
+              } else { await control('mcp_reconnect', { name: sv.name }); toast(`${sv.name} reconnected`); showMcp(); }
+            } catch { bt.disabled = false; }
+          };
+          row.appendChild(bt);
+        }
       }
     });
   } catch { closeSheet(); }
@@ -2342,62 +2471,7 @@ function openRelayComputer(h) {
   });
 }
 
-async function openNewSheet() {
-  let models = FALLBACK_MODELS;
-  try { const m = JSON.parse(store.get('cr.models') || 'null'); if (m && m.length) models = m; } catch { /* ignore */ }
-  openSheet(b => {
-    b.innerHTML = `<h2>New session</h2>
-      <label class="field" id="ns-host-f"><span>Computer</span><select id="ns-host"></select></label>
-      <label class="field"><span>Project folder</span><select id="ns-folder"><option>Loading…</option></select></label>
-      <p class="sub" id="ns-where"></p>
-      <label class="field"><span>What should Claude do?</span><textarea id="ns-text" rows="4" placeholder="Describe the task…"></textarea></label>
-      <div style="display:flex;gap:8px">
-        <label class="field" style="flex:1.3"><span>Model</span><select id="ns-model"></select></label>
-        <label class="field" style="flex:1"><span>Effort</span><select id="ns-effort"><option value="">Default</option>${EFFORTS.map(e => `<option value="${e}">${e === 'xhigh' ? 'x-high' : e}</option>`).join('')}</select></label>
-      </div>
-      <div class="field"><span>Mode</span><div class="seg" id="ns-mode"></div></div>
-      <div class="actions"><button class="btn soft" id="ns-mic">${icon('mic')} Speak</button><button class="btn primary" id="ns-go">Start</button></div>`;
-    const ms = b.querySelector('#ns-model');
-    for (const m of models) { const o = document.createElement('option'); o.value = m.value; o.textContent = m.name || m.value; ms.appendChild(o); }
-    const last = store.get('cr.lastModel'); if (last && models.some(m => m.value === last)) ms.value = last;
-    const seg = b.querySelector('#ns-mode'); let mode = store.get('cr.lastMode') || 'default';
-    for (const m of ['default', 'acceptEdits', 'plan', 'auto']) {
-      const bt = document.createElement('button'); bt.textContent = MODES[m].label; if (m === mode) bt.classList.add('sel');
-      bt.onclick = e => { e.preventDefault(); mode = m; seg.querySelectorAll('button').forEach(x => x.classList.remove('sel')); bt.classList.add('sel'); };
-      seg.appendChild(bt);
-    }
-    const sel = b.querySelector('#ns-folder'), whereNote = b.querySelector('#ns-where');
-    const hs = b.querySelector('#ns-host');
-    for (const h of HOSTS) { const o = document.createElement('option'); o.value = h.id; o.textContent = h.name + ((RT.get(h.id) || {}).connected ? '' : ' (offline)'); hs.appendChild(o); }
-    const lastHost = store.get('cr.lastHost'); if (lastHost && hostById(lastHost)) hs.value = lastHost;
-    b.querySelector('#ns-host-f').hidden = HOSTS.length < 2;
-    let folderInfo = [];
-    const updateWhere = () => { const f = folderInfo.find(x => x.path === sel.value); whereNote.textContent = f ? (f.vscode ? 'Opens as a Claude tab in VS Code, synced with this phone.' : 'No VS Code window has this folder open, so it runs on the bridge.') : ''; };
-    sel.onchange = updateWhere;
-    b.querySelector('#ns-mic').onclick = () => startVoice(b.querySelector('#ns-text'), b.querySelector('#ns-mic'));
-    b.querySelector('#ns-go').onclick = async () => {
-      const cwd = sel.value, text = b.querySelector('#ns-text').value.trim();
-      if (!cwd || !text) return toast('Pick a folder and describe the task', 'error');
-      const go = b.querySelector('#ns-go'); go.disabled = true; go.textContent = 'Starting…';
-      try {
-        const h = hostById(hs.value);
-        store.set('cr.lastFolder', cwd); store.set('cr.lastModel', ms.value); store.set('cr.lastMode', mode); store.set('cr.lastHost', h.id);
-        const r = await hostApi(h, 'POST', '/api/sessions', { cwd, text, model: ms.value === 'default' ? undefined : ms.value, effort: b.querySelector('#ns-effort').value || undefined, permissionMode: mode });
-        closeSheet();
-        if (r.sessionId) openSession(h.id, r.sessionId); else { S.awaiting = { hostId: h.id, key: r.key }; toast('Starting Claude…'); }
-      } catch (e) { toast(e.message, 'error'); go.disabled = false; go.textContent = 'Start'; }
-    };
-    const loadFolders = () => hostApi(hostById(hs.value), 'GET', '/api/folders').then(({ folders }) => {
-      folderInfo = folders;
-      sel.innerHTML = '';
-      for (const f of folders) { const o = document.createElement('option'); o.value = f.path; o.textContent = `${f.vscode ? '● ' : ''}${base(f.path)}  —  ${f.path}`; sel.appendChild(o); }
-      const lf = store.get('cr.lastFolder'); if (lf && folders.some(f => f.path === lf)) sel.value = lf;
-      updateWhere();
-    }).catch(e => { sel.innerHTML = ''; toast(e.message, 'error'); });
-    hs.onchange = loadFolders;
-    loadFolders();
-  });
-}
+// openNewSheet lives in features.js.
 
 // ================================================================== voice
 let voiceTarget = null, rec = null, voiceBtn = null;
@@ -2576,6 +2650,11 @@ function init() {
 
   $('#settings-btn').onclick = openSettings;
   $('#comp-btn').onclick = openComputerPicker;
+  document.documentElement.classList.toggle('wide', WIDE.matches);
+  WIDE.addEventListener && WIDE.addEventListener('change', applyWide);
+  S.srcTab = store.get('cr.srcTab') || 'all';
+  setTimeout(checkUpdates, 3000);
+  $('#home-q').addEventListener('input', () => renderHome());
   $('#new-btn').onclick = () => { if (!HOSTS.length) { S.addMode = hasAny(); return show('setup'); } openNewSheet(); };
   $('#back').onclick = () => show('home');
   $('#agents-btn').onclick = () => openAgentMap();
@@ -2587,6 +2666,8 @@ function init() {
     const item = sheetList(b, 'Add to message', '');
     item('camera', 'Take a photo', 'Use the camera', () => { closeSheet(); $('#cam').click(); });
     item('image', 'Choose photos', 'From your gallery', () => { closeSheet(); $('#file').click(); });
+    item('message', 'Ask on the side', 'A quick question that doesn\'t interrupt Claude', () => askSide($('#input').value.trim()));
+    item('history', 'Rewind files', 'Undo Claude\'s edits back to one of your messages', openRewindPicker);
   });
   $('#file').onchange = e => { addImages(e.target.files); e.target.value = ''; };
   $('#cam').onchange = e => { addImages(e.target.files); e.target.value = ''; };

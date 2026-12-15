@@ -38,7 +38,7 @@ class OwnedSession extends EventEmitter {
   start() {
     const o = this.opts;
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--input-format', 'stream-json',
-      '--permission-prompt-tool=stdio', '--include-partial-messages', '--thinking-display', 'summarized'];
+      '--permission-prompt-tool=stdio', '--include-partial-messages', '--thinking-display', 'summarized', '--replay-user-messages'];
     if (o.resume) args.push(`--resume=${o.resume}`);
     if (o.model) args.push(`--model=${o.model}`);
     if (o.effort) args.push(`--effort=${o.effort}`);
@@ -47,6 +47,7 @@ class OwnedSession extends EventEmitter {
     const env = {};
     for (const [k, v] of Object.entries(process.env)) if (!SESSION_ENV.test(k)) env[k] = v;
     env.TETHERLINE_OWNED = '1';   // our hooks ignore this process (it is driven directly)
+    env.CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING = env.CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING || '1';   // rewind from the phone
     (o.log || (() => {}))(`owned: ${o.claudePath} ${args.join(' ')} (cwd ${this.cwd})`);
     this.proc = spawn(o.claudePath, args, { cwd: this.cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
 

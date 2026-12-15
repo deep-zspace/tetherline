@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.8.0
+
+- **Everything the VS Code panel can do, from the phone:**
+  - **Rewind files** to before any of your messages, with a preview of what changes. Tap one of your messages,
+    or use the session menu.
+  - **Ask on the side:** a quick question that doesn't interrupt Claude.
+  - **Usage and limits:** session cost and lines changed, plan limits with reset times, a per-model breakdown.
+  - **Read-only views:** plan, permission rules, hooks, skills (tap to use one), memory files, and Claude Code's status.
+  - **Agents and tasks:** stop a running agent or background task, and read a background task's live output.
+  - **Composer:** cancel a queued message before Claude reads it, and suggested next prompts as a tap-to-use chip.
+  - **MCP:** reconnect a failing server, sign in to one that needs it.
+  - **Export** the conversation as text.
+- **Session menu** reorganized into This session, Controls, Setup and Session.
+- **Changes panel:** every file Claude changed, with its diffs and a jump to the step.
+- **Home:** search, separate VS Code, Terminal and Claude app sessions (from Claude Code's own records), pinned
+  sessions, "Running now", and recent sessions grouped by day.
+- **Offline computers:** queue a task and it starts by itself when the computer is back online.
+- **New task screen** redesigned: the task first, then computer and folder chips, then model, effort and mode.
+- **Tablets and desktops:** the session list sits beside the conversation.
+- **Instant open:** recent conversations show at once from this device, then refresh. They're cleared when
+  a computer is removed or you sign out.
+- **Update notices** in the app and in VS Code when a newer release is on GitHub; computers running an older
+  extension are flagged too.
+- Live session titles, and rate-limit warnings, as Claude Code reports them.
+
 ## 0.7.0
 
 - **Redesigned app** (see docs/design.md): bundled Instrument Sans and JetBrains Mono, Lucide icons, a 4 px

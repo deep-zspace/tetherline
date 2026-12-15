@@ -2,6 +2,7 @@
 <html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
+<meta name="tetherline-version" content="0.8.0">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#0b120f">
 <meta name="mobile-web-app-capable" content="yes">
@@ -50,17 +51,24 @@
     </header>
     <div class="comp-row"><button id="comp-btn" class="comp-chip"><span data-icon="computer"></span><span id="comp-name">All computers</span><i id="comp-dot" class="cdot"></i><span data-icon="down" class="dd"></span></button></div>
     <main class="scroll" id="home-main">
+      <div id="update-note" class="update-note" hidden></div>
       <div id="sync-warn" class="note warn" hidden>VS Code is reconnecting Claude tabs to Tetherline. Reload VS Code if this doesn't clear.</div>
       <section id="relay-sec" hidden><div id="relay-cards"></div></section>
       <section id="needs-sec" hidden>
         <h3 class="section">Needs you</h3>
         <div id="needs"></div>
       </section>
-      <h3 class="section">Active</h3>
+      <div class="home-tools">
+        <label class="search"><span data-icon="search"></span><input id="home-q" type="search" placeholder="Search sessions" autocomplete="off" aria-label="Search sessions"></label>
+        <div id="src-tabs" class="tabs" role="tablist" hidden></div>
+      </div>
+      <div id="offline-cards"></div>
+      <section id="pin-sec" hidden><h3 class="section">Pinned</h3><div id="pinned" class="rows"></div></section>
+      <section id="live-sec"><h3 class="section">Running now</h3>
       <div id="live" class="rows"></div>
-      <div id="live-empty" class="empty">No active sessions. Start one below, or open Claude in VS Code.</div>
-      <h3 class="section">Recent</h3>
-      <div id="recent" class="rows"></div>
+      <div id="live-empty" class="empty">Nothing running. Start a task below, or open Claude in VS Code.</div></section>
+      <div id="recent"></div>
+      <div id="home-empty" class="empty" hidden>No sessions match.</div>
       <div class="bottom-pad"></div>
     </main>
     <div class="home-composer">
@@ -69,6 +77,7 @@
   </section>
 
   <!-- ============ Session ============ -->
+  <section id="v-empty" class="view" hidden><div class="ve-inner"><span data-icon="message"></span><b>Pick a session</b><span>Or start a new task from the list.</span></div></section>
   <section id="v-session" class="view" hidden>
     <header class="topbar session-bar">
       <button id="back" class="iconbtn" aria-label="Back" data-icon="back"></button>
@@ -84,6 +93,7 @@
       <div id="statusline" class="statusline" hidden><span class="spark">✻</span><span id="status-text">Working…</span><button id="esc" class="link">Stop</button></div>
       <div id="waiting-bar" class="waitbar" hidden><span>Claude is waiting for your reply</span><button id="release" class="link">Let it finish</button></div>
       <div id="palette" class="palette" hidden></div>
+      <div id="composer-extras" class="composer-extras" hidden></div>
       <div id="sbar" class="sbar"><button id="agents-btn" class="schip agents" hidden>agents</button><span id="s-ctx" class="schip" hidden></span><span id="s-age" class="schip" hidden></span></div>
       <div class="composer">
         <div id="attachments" class="attachments" hidden></div>
@@ -117,6 +127,7 @@
 <script src="e2e.js"></script>
 <script src="highlight.js"></script>
 <script src="render.js"></script>
+<script src="features.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
