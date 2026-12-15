@@ -326,6 +326,7 @@ function openChanges() {
         if (!d.open || d.dataset.built) return;
         d.dataset.built = '1';
         const body = d.querySelector('.chg-body');
+        if (PREVIEW_EXT.test(f.file)) body.insertAdjacentHTML('beforeend', `<div class="pv-row">${previewBtn(f.file, 'Preview the current file')}</div>`);
         for (const el of f.edits) {
           const dv = el.querySelector('.dv');
           if (dv) body.appendChild(dv.cloneNode(true));
@@ -529,3 +530,105 @@ async function refreshPush() {
     if (sub) await relayCall('POST', '/api/push', { endpoint: sub.endpoint }); else await enablePush();
   } catch { /* try again next start */ }
 }
+
+// ================================================================== file previews
+/**
+ * Preview a file Claude made (HTML, SVG, Markdown, images) without leaving the app. The computer
+ * sends the bytes (POST /api/file, end-to-end encrypted over the relay) and the phone renders them:
+ *  - images and SVG as <img> (an SVG in an <img> can't run scripts or load anything);
+ *  - Markdown with the app's own safe renderer;
+ *  - HTML in an iframe sandboxed with no permissions at all: no scripts, no forms, no popups, no
+ *    navigation, an opaque origin (it can't see the app, its keys or your sessions), plus a CSP that
+ *    blocks the network, so a page can't phone home. Relative images and stylesheets are fetched the
+ *    same way and inlined.
+ */
+const pvCache = new Map();
+async function fetchPreview(hostId, sessionId, p) {
+  const key = `${hostId}|${sessionId}|${p}`;
+  const hit = pvCache.get(key);
+  if (hit && Date.now() - hit.at < 5000) return hit.v;
+  const v = await hostApi(hostById(hostId), 'POST', '/api/file', { sessionId, path: p });
+  pvCache.set(key, { v, at: Date.now() });
+  if (pvCache.size > 40) pvCache.delete(pvCache.keys().next().value);
+  return v;
+}
+function b64Text(b64) { return new TextDecoder().decode(b64uBytes(b64.replace(/\+/g, '-').replace(/\//g, '_'))); }
+const dirOf = p => p.replace(/[^/]*$/, '');
+/** A relative reference inside the previewed file, as a path the computer can resolve. Anything with a scheme stays out. */
+function relRef(base, ref) {
+  ref = String(ref || '').trim();
+  if (!ref || /^[a-z][a-z0-9+.-]*:/i.test(ref) || ref.startsWith('//') || ref.startsWith('#')) return null;
+  return ref.startsWith('/') ? ref.split(/[?#]/)[0] : dirOf(base) + ref.split(/[?#]/)[0];
+}
+
+async function previewHtml(hostId, sessionId, file, html) {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const hadScripts = doc.querySelectorAll('script').length > 0;
+  doc.querySelectorAll('script, iframe, frame, object, embed, base, meta[http-equiv]').forEach(n => n.remove());
+  for (const el of doc.querySelectorAll('*')) for (const a of [...el.attributes]) if (/^on/i.test(a.name) || /^\s*javascript:/i.test(a.value)) el.removeAttribute(a.name);
+  // Inline relative assets (at most 24), so the page looks right with the network blocked.
+  let budget = 24;
+  const inline = async (ref, asText) => {
+    const p = relRef(file, ref); if (!p || budget-- <= 0) return null;
+    try { const r = await fetchPreview(hostId, sessionId, p); return asText ? b64Text(r.data) : `data:${r.type};base64,${r.data}`; } catch { return null; }
+  };
+  await Promise.all([
+    ...[...doc.querySelectorAll('img[src]')].map(async img => { const d = await inline(img.getAttribute('src')); if (d) img.setAttribute('src', d); }),
+    ...[...doc.querySelectorAll('link[rel~="stylesheet"][href]')].map(async l => { const css = await inline(l.getAttribute('href'), true); if (css != null) { const st = doc.createElement('style'); st.textContent = css; l.replaceWith(st); } else l.remove(); }),
+  ]);
+  const csp = doc.createElement('meta');
+  csp.setAttribute('http-equiv', 'Content-Security-Policy');
+  csp.setAttribute('content', "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; media-src data:");
+  doc.head.prepend(csp);
+  return { html: '<!doctype html>' + doc.documentElement.outerHTML, hadScripts };
+}
+
+async function openPreview(hostId, sessionId, p) {
+  if (!hostId || !sessionId || !p) return;
+  const name = p.split('/').pop();
+  openSheet(b => {
+    b.closest('.sheet-card').classList.add('tall');
+    b.innerHTML = `<div class="pv-head"><span class="pv-ico">${icon('eye')}</span><div class="pv-t"><h2></h2><small class="pv-sub">Loading…</small></div><button class="code-btn pv-src" hidden aria-label="Show source">${icon('fileCode')}</button></div><div class="pv-note" hidden></div><div class="pv-body"></div>`;
+    b.querySelector('h2').textContent = name;
+  });
+  const sheet = $('#sheet-body');
+  const body = sheet.querySelector('.pv-body'), sub = sheet.querySelector('.pv-sub'), note = sheet.querySelector('.pv-note'), srcBtn = sheet.querySelector('.pv-src');
+  let r;
+  try { r = await fetchPreview(hostId, sessionId, p); }
+  catch (e) { sub.textContent = ''; body.innerHTML = `<div class="pv-err">${icon('warnCircle')}<span></span></div>`; body.querySelector('span').textContent = e.message; return; }
+  if (!sheet.isConnected || sheet.querySelector('.pv-body') !== body) return;   // the sheet moved on
+  sub.textContent = `${r.rel} · ${r.size < 1024 ? r.size + ' B' : r.size < 1048576 ? Math.round(r.size / 1024) + ' KB' : (r.size / 1048576).toFixed(1) + ' MB'}`;
+  const showSource = (text, lang) => { body.innerHTML = codeHtml(text, lang, { nums: true, title: r.name }); };
+  if (r.type.startsWith('image/')) {
+    const img = document.createElement('img'); img.className = 'pv-img'; img.alt = r.name;
+    img.src = `data:${r.type};base64,${r.data}`;
+    body.appendChild(img);
+    if (r.type === 'image/svg+xml') { srcBtn.hidden = false; srcBtn.onclick = () => showSource(b64Text(r.data), 'xml'); }
+  } else if (r.type === 'text/markdown') {
+    const text = b64Text(r.data);
+    body.innerHTML = `<div class="md pv-md">${md(text)}</div>`;
+    srcBtn.hidden = false; srcBtn.onclick = () => showSource(text, 'markdown');
+  } else if (r.type === 'text/html') {
+    const text = b64Text(r.data);
+    const out = await previewHtml(hostId, sessionId, r.rel, text);
+    const fr = document.createElement('iframe');
+    fr.className = 'pv-frame';
+    fr.setAttribute('sandbox', '');                 // no scripts, forms, popups, navigation; opaque origin
+    fr.setAttribute('referrerpolicy', 'no-referrer');
+    fr.setAttribute('title', 'Preview of ' + r.name);
+    fr.srcdoc = out.html;
+    body.appendChild(fr);
+    if (out.hadScripts) { note.hidden = false; note.textContent = "Scripts are turned off in previews, so interactive parts of this page won't run. Open it on your computer for the full page."; }
+    srcBtn.hidden = false; srcBtn.onclick = () => { note.hidden = true; showSource(text, 'html'); };
+  } else showSource(b64Text(r.data), 'text');
+}
+
+/** Taps on file names in replies (`out/report.html`) and on Preview buttons. */
+document.addEventListener('click', e => {
+  const t = e.target.closest && e.target.closest('.pv-path, .flink[data-path], [data-preview]');
+  if (!t) return;
+  const p = t.dataset.preview || t.dataset.path;
+  if (!p || !PREVIEW_EXT.test(p) || !S.hostId || !S.sid) return;
+  e.preventDefault(); e.stopPropagation();
+  openPreview(S.hostId, S.sid, p);
+}, true);

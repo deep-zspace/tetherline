@@ -2564,6 +2564,8 @@ window.onNativeVoice = text => {
 window.onNativeVoiceState = on => { if (voiceBtn) voiceBtn.classList.toggle('on', !!on); };
 
 // ================================================================== markdown (small and safe)
+const PREVIEW_EXT = /\.(html?|svg|md|markdown|png|jpe?g|gif|webp)$/i;
+const PREVIEW_PATH = /^(?:\.{0,2}\/)?[\w][\w.\/-]{0,200}\.(html?|svg|md|markdown|png|jpe?g|gif|webp)$/i;
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 function inline(s) {
   const codes = [];
@@ -2572,9 +2574,11 @@ function inline(s) {
     .replace(/(^|[^*\w])\*([^*\n]+)\*/g, '$1<i>$2</i>').replace(/(^|[^_\w])_([^_\n]+)_(?!\w)/g, '$1<i>$2</i>')
     .replace(/~~([^~]+)~~/g, '<s>$1</s>')
     .replace(/\[([^\]]+)\]\((https?:[^)\s"]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
-    .replace(/\[([^\]]+)\]\(((?:\/|~\/|\.\.?\/)[^)\s"]*)\)/g, '<span class="flink" title="$2">$1</span>')
+    .replace(/\[([^\]]+)\]\(((?:\/|~\/|\.\.?\/)[^)\s"]*)\)/g, '<span class="flink" title="$2" data-path="$2">$1</span>')
+    .replace(/\[([^\]]+)\]\(([\w][\w.\/-]*\.(?:html?|svg|md|markdown|png|jpe?g|gif|webp))\)/gi, '<span class="flink" title="$2" data-path="$2">$1</span>')
     .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
-  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[i]}</code>`);
+  // A file name Claude mentions (`out/report.html`) opens a preview when tapped.
+  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => PREVIEW_PATH.test(codes[i]) ? `<code class="pv-path" data-path="${codes[i]}">${codes[i]}</code>` : `<code>${codes[i]}</code>`);
 }
 function unesc(s) { return s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&'); }
 function md(src) {

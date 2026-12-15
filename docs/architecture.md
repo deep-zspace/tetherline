@@ -56,6 +56,12 @@ The phone keeps **one WebSocket per computer** (`/api/ws`):
 
 Keys, paired phones and the relay sign-in live in `~/.tetherline`, so phones see the same computer either way. With VS Code closed, new phones are approved from a phone you already approved (see relay-protocol.md §3).
 
+**File previews.** `POST /api/file {sessionId, path}` returns a file for the phone to preview. It is read-only and narrow:
+- only `.html .htm .svg .md .markdown .png .jpg .jpeg .gif .webp .css`, at most 8 MB;
+- only inside the session's folder, after resolving symlinks, and never under a hidden file or folder.
+
+The phone shows images and SVG as `<img>` (no scripts), Markdown with its own renderer, and HTML in an `<iframe sandbox="">` (no scripts, forms, popups or navigation, opaque origin) with a `default-src 'none'` policy. Relative images and stylesheets are fetched the same way and inlined as `data:` URLs.
+
 Images are stored once in an in-memory LRU (`media.js`) and sent to the phone as references. Agents (subagents, background shells and workflows) come from the CLI's `task_*` events and from `<session>/subagents/*.jsonl` (`agents.js`).
 
 ## Security model

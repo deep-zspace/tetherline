@@ -272,3 +272,35 @@ test('background service files: quoted ExecStart (systemd) and escaped launch ag
   assert.ok(plist.includes('<key>KeepAlive</key><true/>'));
   assert.throws(() => ext._test.serviceFileText('win32', argv, '', ''), /Linux or macOS/);
 });
+
+test('file previews: only allowed kinds, inside the session folder, no hidden files, no symlink escape', () => {
+  const b = new Bridge({ port: 0, host: '127.0.0.1', claudePath: '/nonexistent/claude', workspaceFolders: () => [] });
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-pv-'));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-pv-out-'));
+  fs.mkdirSync(path.join(root, 'out')); fs.mkdirSync(path.join(root, '.git'));
+  fs.writeFileSync(path.join(root, 'out', 'report.html'), '<h1>Hi</h1>');
+  fs.writeFileSync(path.join(root, 'notes.md'), '# Notes');
+  fs.writeFileSync(path.join(root, '.env'), 'SECRET=1');
+  fs.writeFileSync(path.join(root, '.git', 'x.html'), 'x');
+  fs.writeFileSync(path.join(root, 'secret.txt'), 'nope');
+  fs.writeFileSync(path.join(outside, 'leak.html'), 'leak');
+  fs.symlinkSync(path.join(outside, 'leak.html'), path.join(root, 'link.html'));
+  fs.symlinkSync(path.join(root, 'secret.txt'), path.join(root, 'disguised.html'));
+  b.session('pv-session-1', { cwd: root });
+  const ok = b.previewFile('pv-session-1', 'out/report.html');
+  assert.equal(ok.type, 'text/html'); assert.equal(Buffer.from(ok.data, 'base64').toString(), '<h1>Hi</h1>'); assert.equal(ok.rel, path.join('out', 'report.html'));
+  assert.equal(b.previewFile('pv-session-1', path.join(root, 'notes.md')).type, 'text/markdown', 'absolute paths inside the folder work');
+  assert.equal(b.previewFile('pv-session-1', '../' + path.basename(outside) + '/leak.html').status, 403);
+  assert.equal(b.previewFile('pv-session-1', path.join(outside, 'leak.html')).status, 403);
+  assert.equal(b.previewFile('pv-session-1', 'link.html').status, 403, 'symlink out of the folder');
+  assert.equal(b.previewFile('pv-session-1', 'disguised.html').status, 415, 'symlink to a file of another kind');
+  assert.equal(b.previewFile('pv-session-1', 'secret.txt').status, 415);
+  assert.equal(b.previewFile('pv-session-1', '.env').status, 415);
+  assert.equal(b.previewFile('pv-session-1', '.git/x.html').status, 403, 'hidden folders');
+  assert.equal(b.previewFile('pv-session-1', 'missing.html').status, 404);
+  assert.equal(b.previewFile('nope-session', 'out/report.html').status, 404);
+  assert.equal(b.previewFile('../etc', 'x.html').status, 400);
+  assert.equal(b.previewFile('pv-session-1', 'a\0.html').status, 400);
+  fs.writeFileSync(path.join(root, 'big.png'), Buffer.alloc(8 * 1024 * 1024 + 1));
+  assert.equal(b.previewFile('pv-session-1', 'big.png').status, 413);
+});

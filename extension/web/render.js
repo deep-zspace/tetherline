@@ -184,7 +184,19 @@ function diffSplitHtml(rows) {
 }
 
 // ================================================================== timeline steps
-const TOOL_ICONS = { Bash: 'terminal', BashOutput: 'terminal', KillShell: 'terminal', KillBash: 'terminal', PowerShell: 'terminal', Read: 'file', Write: 'filePlus', Edit: 'fileDiff', MultiEdit: 'fileDiff', NotebookEdit: 'fileDiff', Grep: 'search', Glob: 'folder', WebFetch: 'globe', WebSearch: 'globe', TodoWrite: 'todo', Agent: 'bot', Task: 'bot', Skill: 'sparkle', SendMessage: 'message', ExitPlanMode: 'plan', EnterPlanMode: 'plan', AskUserQuestion: 'message', Workflow: 'tree', Monitor: 'eye', ToolSearch: 'search' };
+/** Makes http(s) links in already-escaped text tappable (tool output, inputs). Nothing else becomes a link. */
+function linkify(escaped) {
+  return String(escaped).replace(/https?:\/\/(?:(?!&quot;|&#39;|&lt;|&gt;)[^\s<>"'])+/g, m => {
+    const tail = /(?:[.,;:!?)\]]|&amp;)+$/.exec(m); const url = tail ? m.slice(0, -tail[0].length) : m;
+    return `<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>${tail ? tail[0] : ''}`;
+  });
+}
+/** A file the phone can preview (see features.js openPreview). */
+function previewBtn(p, label = 'Preview') {
+  return p && PREVIEW_EXT.test(p) ? `<button class="pv-btn" data-preview="${esc(p)}">${icon('eye')}<span>${esc(label)}</span></button>` : '';
+}
+
+const TOOL_ICONS = { Bash: 'terminal', BashOutput: 'terminal', KillShell: 'terminal', KillBash: 'terminal', PowerShell: 'terminal', Read: 'file', Write: 'filePlus', Edit: 'fileDiff', MultiEdit: 'fileDiff', NotebookEdit: 'fileDiff', Grep: 'search', Glob: 'folder', WebFetch: 'globe', WebSearch: 'globe', TodoWrite: 'todo', Agent: 'bot', Task: 'bot', Skill: 'sparkle', SendMessage: 'message', ExitPlanMode: 'plan', EnterPlanMode: 'plan', AskUserQuestion: 'message', Workflow: 'tree', Monitor: 'eye', ToolSearch: 'search', Artifact: 'sparkle' };
 /** Each kind of step has its own hue (docs/design.md): shell orange, reading sky, edits green, web teal, agents violet, MCP pink. */
 function toolCat(name) {
   if (/^mcp__/.test(name)) return 'mcp';
@@ -195,6 +207,7 @@ function toolCat(name) {
   if (/^(Agent|Task|SendMessage|Workflow|TaskStop)$/.test(name)) return 'agent';
   if (/^(TodoWrite|ExitPlanMode|EnterPlanMode)$/.test(name)) return 'plan';
   if (name === 'Skill') return 'skill';
+  if (name === 'Artifact') return 'artifact';
   return 'other';
 }
 function toolIcon(name) { return /^mcp__/.test(name) ? 'plug' : TOOL_ICONS[name] || 'zap'; }
@@ -232,7 +245,21 @@ function toolNode(b) {
   if ((b.name === 'Bash' && b.input && b.input.description) || b.name === 'TodoWrite' || b.name === 'ExitPlanMode') ta.classList.add('plain');
   const delta = editDelta(b.name, b.input);
   if (delta) el.querySelector('.meta').innerHTML = `${delta.add ? `<i class="a">+${delta.add}</i>` : ''}${delta.del ? `<i class="d">−${delta.del}</i>` : ''}`;
-  el.querySelector('.tb').appendChild(toolInputView(b.name, b.input));
+  if (b.name === 'Artifact' && (!b.input || !b.input.action || b.input.action === 'publish')) {
+    // A page Claude published: a card with its title and buttons, not the raw tool input.
+    const i = b.input || {};
+    const title = i.title || (i.file_path ? i.file_path.split('/').pop() : 'Artifact');
+    ta.classList.add('plain'); ta.textContent = title;
+    el.querySelector('.tb').innerHTML = `<div class="art-card"><div class="art-h"><span class="art-ico">${icon('sparkle')}</span><div><b></b><small></small></div></div><div class="art-actions"><a class="pv-btn art-open" target="_blank" rel="noopener noreferrer" hidden>${icon('external')}<span>Open</span></a>${previewBtn(i.file_path, 'Preview here')}</div></div>`;
+    el.querySelector('.art-h b').textContent = title;
+    el.querySelector('.art-h small').textContent = i.description || (i.url ? 'Updated' : 'Published page');
+    if (i.url && /^https:\/\//.test(i.url)) { const a = el.querySelector('.art-open'); a.href = i.url; a.hidden = false; }
+    el.open = true;
+  } else {
+    el.querySelector('.tb').appendChild(toolInputView(b.name, b.input));
+    const fp = b.input && b.input.file_path;
+    if (/^(Write|Edit|MultiEdit)$/.test(b.name) && fp && PREVIEW_EXT.test(fp)) el.querySelector('.tb').insertAdjacentHTML('afterbegin', `<div class="pv-row">${previewBtn(fp)}</div>`);
+  }
   if (b.name === 'TodoWrite') el.open = true;
   const r = S.toolResults.get(b.id);
   if (r) fillToolResult(el, r);
@@ -254,6 +281,14 @@ function fillToolResult(node, r) {
   }
   const text = r.text || '';
   const meta = node.querySelector('.meta');
+  const art = body.querySelector('.art-card');
+  if (art) {
+    const url = (/https:\/\/[^\s"'<>)]+/.exec(text) || [])[0];
+    const a = art.querySelector('.art-open');
+    if (url && !r.isError) { a.href = url.replace(/[.,;]+$/, ''); a.hidden = false; }
+    if (r.isError) { const n = document.createElement('div'); n.className = 'tnote result err'; n.textContent = text.split('\n')[0]; body.appendChild(n); }
+    return;
+  }
   const exit = /^Exit code (\d+)/m.exec(text);
   if (exit && exit[1] !== '0' && !meta.textContent) meta.innerHTML = `<i class="d">exit ${exit[1]}</i>`;
   if (!text.trim()) return;
@@ -261,7 +296,7 @@ function fillToolResult(node, r) {
   if (io) {
     const lines = text.split('\n').length;
     const row = document.createElement('div'); row.className = 'io-row io-out result' + (r.isError ? ' err' : '');
-    row.innerHTML = `<span class="io-l">OUT</span>${foldHtml(`<pre>${esc(text)}</pre>`, lines)}`;
+    row.innerHTML = `<span class="io-l">OUT</span>${foldHtml(`<pre>${linkify(esc(text))}</pre>`, lines)}`;
     io.appendChild(row);
     return;
   }
@@ -291,7 +326,7 @@ function fillToolResult(node, r) {
     wrap.innerHTML = foldHtml(`<div class="md small">${md(text)}</div>`, text.split('\n').length, 18);
     body.appendChild(wrap); return;
   }
-  wrap.innerHTML = foldHtml(`<pre class="out${r.isError ? ' err' : ''}">${esc(text)}</pre>`, text.split('\n').length);
+  wrap.innerHTML = foldHtml(`<pre class="out${r.isError ? ' err' : ''}">${linkify(esc(text))}</pre>`, text.split('\n').length);
   body.appendChild(wrap);
 }
 
@@ -331,14 +366,14 @@ function toolInputView(name, i) {
   if (name === 'Grep' || name === 'Glob' || name === 'WebSearch' || name === 'WebFetch') {
     wrap.className = 'kv-list';
     const rows = Object.entries(i).filter(([, v]) => v !== undefined && v !== '' && typeof v !== 'object');
-    wrap.innerHTML = rows.map(([k, v]) => `<div><span>${esc(k.replace(/_/g, ' '))}</span><code>${esc(String(v))}</code></div>`).join('');
+    wrap.innerHTML = rows.map(([k, v]) => `<div><span>${esc(k.replace(/_/g, ' '))}</span><code>${linkify(esc(String(v)))}</code></div>`).join('');
     return wrap;
   }
   // Anything else: readable key/value rows; nested values as highlighted JSON.
   const entries = Object.entries(i);
   if (entries.length && entries.every(([, v]) => v == null || typeof v !== 'object') && entries.length <= 8) {
     wrap.className = 'kv-list';
-    wrap.innerHTML = entries.map(([k, v]) => `<div><span>${esc(k.replace(/_/g, ' '))}</span><code>${esc(String(v))}</code></div>`).join('');
+    wrap.innerHTML = entries.map(([k, v]) => `<div><span>${esc(k.replace(/_/g, ' '))}</span><code>${linkify(esc(String(v)))}</code></div>`).join('');
     return wrap;
   }
   wrap.innerHTML = codeHtml(JSON.stringify(i, null, 2), 'json', { nums: false, title: 'Input' });

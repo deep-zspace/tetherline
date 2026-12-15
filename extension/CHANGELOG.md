@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.9.1
+
+- **Preview files Claude makes, on the phone:** HTML pages, SVG, Markdown and images. Tap **Preview** on a
+  Write or Edit step, in the Changes panel, or tap a file name Claude mentions (like `out/report.html`).
+  - The computer sends the file end-to-end encrypted. It only serves files inside the session's folder (symlinks
+    resolved), never hidden files, only these kinds, up to 8 MB.
+  - HTML opens in a frame with no permissions: no scripts, forms, popups or navigation, an origin of its own and
+    no network, so a page can't see the app or phone home. Its own images and stylesheets are inlined. You can
+    switch to the source.
+- **Artifact card:** when Claude publishes an artifact you get its title and description with **Open** and
+  **Preview here**, instead of a raw tool call.
+- **Links in tool output are tappable** (command output, fetch results, tool inputs).
+
 ## 0.9.0
 
 - **Keeps running when VS Code is closed** (opt in: **Remote** → **Keep running when VS Code is closed**). A small

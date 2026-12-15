@@ -946,3 +946,32 @@ html[data-theme="light"] #v-setup::before { opacity: .3; }
 .phone-req .pr-sub { color: var(--fg2); font-size: 14px; margin: 2px 0 10px; }
 .phone-req .pr-code { font: 700 26px/1.2 var(--mono); letter-spacing: .12em; text-align: center; color: var(--hue); padding: 14px 8px; border-radius: 14px; background: color-mix(in srgb, var(--hue) 10%, var(--sunken)); border: 1px dashed color-mix(in srgb, var(--hue) 45%, transparent); }
 .phone-req .pr-hint { color: var(--dim); font-size: 12.5px; margin: 8px 2px 0; }
+
+/* ---------- artifacts, links in output, file previews ---------- */
+.step[data-cat="artifact"] { --hue: var(--c-gold); }
+pre.out a, .io pre a, .kv-list code a { color: var(--c-sky); text-decoration: underline; text-underline-offset: 2px; word-break: break-all; }
+.pv-row { margin: 0 0 8px; }
+.pv-btn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px 6px 10px; border-radius: 99px; font: 600 13px var(--sans); color: var(--c-teal); background: color-mix(in srgb, var(--c-teal) 13%, var(--surface)); border: 1px solid color-mix(in srgb, var(--c-teal) 35%, var(--line)); text-decoration: none; cursor: pointer; }
+.pv-btn svg.ico { width: 15px; height: 15px; }
+.pv-btn:active { transform: scale(.97); }
+.art-card { border-radius: 16px; padding: 12px; background: linear-gradient(135deg, color-mix(in srgb, var(--c-gold) 14%, var(--surface)), color-mix(in srgb, var(--c-pink) 10%, var(--surface))); border: 1px solid color-mix(in srgb, var(--c-gold) 35%, var(--line)); }
+.art-h { display: flex; gap: 10px; align-items: center; }
+.art-h b { display: block; font-size: 15px; }
+.art-h small { color: var(--dim); font-size: 12.5px; }
+.art-ico { width: 34px; height: 34px; border-radius: 11px; display: grid; place-items: center; flex: none; color: var(--c-gold); background: color-mix(in srgb, var(--c-gold) 20%, transparent); }
+.art-ico svg.ico { width: 18px; height: 18px; }
+.art-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.art-actions .art-open { color: var(--on-accent); background: var(--accent); border-color: transparent; }
+code.pv-path, .flink[data-path] { cursor: pointer; color: var(--c-teal); text-decoration: underline dotted; text-underline-offset: 3px; }
+.pv-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.pv-head h2 { margin: 0; font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pv-t { flex: 1; min-width: 0; }
+.pv-sub { color: var(--dim); font-size: 12px; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pv-ico { width: 34px; height: 34px; border-radius: 11px; display: grid; place-items: center; flex: none; color: var(--c-teal); background: color-mix(in srgb, var(--c-teal) 16%, transparent); }
+.pv-note { font-size: 12.5px; color: var(--warn); background: var(--warn-soft); border-radius: 10px; padding: 8px 10px; margin-bottom: 8px; }
+.pv-body { min-height: 120px; }
+.pv-frame { width: 100%; height: 68vh; border: 1px solid var(--line); border-radius: 12px; background: #fff; display: block; }
+.pv-img { max-width: 100%; display: block; margin: 0 auto; border-radius: 10px; background: repeating-conic-gradient(var(--surface2) 0 25%, var(--surface) 0 50%) 0 0 / 16px 16px; }
+.pv-md { font-size: 15px; }
+.pv-err { display: flex; gap: 8px; align-items: center; color: var(--bad); padding: 16px 4px; }
+.md code.pv-path { color: var(--c-teal); border-color: color-mix(in srgb, var(--c-teal) 35%, var(--line)); }

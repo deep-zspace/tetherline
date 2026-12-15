@@ -42,6 +42,9 @@ const SECURITY_HEADERS = {
 };
 // connect-src allows other paired computers (one UI can drive several bridges) and wss: for a relay
 // (CSP's https: does not cover wss:), plus ws: on loopback only, for a relay under test on this machine.
+// File previews on the phone (see previewFile): kinds that render safely in the app.
+const PREVIEW_TYPES = { '.html': 'text/html', '.htm': 'text/html', '.svg': 'image/svg+xml', '.md': 'text/markdown', '.markdown': 'text/markdown', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.css': 'text/css' };
+const PREVIEW_MAX = 8 * 1024 * 1024;
 const PAGE_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' http: https: wss: ws://127.0.0.1:* ws://localhost:*; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self' vscode-webview: vscode-file:";
 // The API is bearer-token only (no cookies), so it can be called cross-origin safely.
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS', 'Access-Control-Max-Age': '600' };
@@ -118,6 +121,32 @@ class Bridge extends EventEmitter {
     this.relay.on('approval-ended', () => this.broadcastState());
     // A VS Code window that can host the bridge connected to this one (the background service hands over to it).
     this.live.on('window', w => { if (w.canHost) this.emit('host-wanted', w); });
+  }
+
+  /**
+   * A file Claude made, for the phone to preview (HTML, SVG, Markdown, images). Read-only and narrow:
+   * only inside the session's folder (symlinks resolved, so nothing escapes it), never in a hidden
+   * folder or file, only these types, at most PREVIEW_MAX bytes. Over the relay the answer travels
+   * end-to-end encrypted like everything else.
+   */
+  previewFile(sessionId, file) {
+    if (typeof sessionId !== 'string' || !/^[\w-]{1,80}$/.test(sessionId) || typeof file !== 'string' || !file || file.length > 4096 || file.includes('\0')) return { status: 400, error: 'bad request' };
+    let cwd = (this.sessions.get(sessionId) || {}).cwd;
+    if (!cwd) { const t = T.findTranscript(sessionId); if (t) cwd = T.peekMeta(t).cwd; }
+    if (!cwd) return { status: 404, error: 'Unknown session' };
+    const type = PREVIEW_TYPES[path.extname(file).toLowerCase()];
+    if (!type) return { status: 415, error: 'This kind of file has no preview' };
+    let root, real;
+    try { root = fs.realpathSync(cwd); real = fs.realpathSync(path.resolve(root, file)); }
+    catch { return { status: 404, error: 'File not found' }; }
+    const rel = path.relative(root, real);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return { status: 403, error: "Only files in the session's folder can be previewed" };
+    if (rel.split(path.sep).some(seg => seg.startsWith('.'))) return { status: 403, error: 'Hidden files are not previewed' };
+    if (!PREVIEW_TYPES[path.extname(real).toLowerCase()]) return { status: 415, error: 'This kind of file has no preview' };
+    let st; try { st = fs.statSync(real); } catch { return { status: 404, error: 'File not found' }; }
+    if (!st.isFile()) return { status: 404, error: 'File not found' };
+    if (st.size > PREVIEW_MAX) return { status: 413, error: `Too large to preview (${Math.round(st.size / 1048576)} MB)` };
+    return { path: real, rel, name: path.basename(real), type, size: st.size, mtime: st.mtimeMs, data: fs.readFileSync(real).toString('base64') };
   }
 
   /** Nothing would be lost by stopping now: no phone-started turn is running and nothing waits for an answer. */
@@ -1177,6 +1206,11 @@ class Bridge extends EventEmitter {
       return this.json(res, 200, { ok: true });
     }
     if (p === '/api/me' && m === 'GET') return this.json(res, 200, { kind: req.who.kind, device: req.who.kind === 'device' || req.who.kind === 'relay' ? { id: req.who.device.id, name: req.who.device.name } : null });
+    if (p === '/api/file' && m === 'POST') {
+      const b = await this.readBody(req);
+      const r = this.previewFile(b.sessionId, b.path);
+      return this.json(res, r.error ? r.status : 200, r.error ? { error: r.error } : r);
+    }
     if (p === '/api/recent' && m === 'GET') return this.json(res, 200, { sessions: T.listRecent(40) });
     if (p === '/api/folders' && m === 'GET') {
       const set = new Set();

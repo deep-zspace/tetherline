@@ -31,6 +31,7 @@ Your phone and the Claude tab in VS Code drive **the same session at the same ti
   - Permission modes: Manual, Accept edits, Plan, Auto and Don't ask.
   - Slash commands, MCP servers, context usage, Stop, and sending a task to the background.
 - **See every agent.** A live agent map draws the orchestrator, workflows, agents, subagents and background tasks as a graph you can pan and zoom. Tap any one to read its conversation.
+- **Preview what Claude makes.** HTML pages, SVG, Markdown and images render right on the phone, sent end-to-end encrypted and shown in a locked-down frame (no scripts, no network). Published artifacts get a card with an Open button, and links in command output are tappable.
 - **Undo and inspect.** Rewind Claude's file edits to any of your messages, see every changed file with its diffs, ask a side question without interrupting, and check usage and plan limits, permission rules, hooks, skills and memory.
 - **Organized.** VS Code, terminal and Claude app sessions are kept apart, searchable and pinnable. On a tablet or desktop the list sits beside the conversation. A task for an offline computer waits and starts when it's back.
 - **All your computers in one app.** Start or reopen sessions on any of them; each opens as a real Claude tab in VS Code.
@@ -42,7 +43,7 @@ Your phone and the Claude tab in VS Code drive **the same session at the same ti
 
 1. **On each computer:** install the VS Code extension from the [latest release](https://github.com/deep-zspace/tetherline/releases/latest):
    ```bash
-   code --install-extension tetherline-0.9.0.vsix
+   code --install-extension tetherline-0.9.1.vsix
    ```
    Reload VS Code. A **Remote** item appears in the status bar.
 2. **Sign in:** click **Remote** → **Sign In with GitHub (Use Anywhere)**.
@@ -82,7 +83,7 @@ There are three parts: the **VS Code extension** on each computer, and on the ph
 Download `tetherline-<version>.vsix` from the [latest release](https://github.com/deep-zspace/tetherline/releases/latest), then:
 
 ```bash
-code --install-extension tetherline-0.9.0.vsix
+code --install-extension tetherline-0.9.1.vsix
 ```
 
 Reload VS Code. Tetherline starts its bridge, turns on live sync for every Claude tab, and adds a **Remote** item to the status bar. Tabs that were already open switch over after their current reply.
