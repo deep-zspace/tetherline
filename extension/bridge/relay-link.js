@@ -352,6 +352,17 @@ class RelayLink extends EventEmitter {
     this.pending.clear();
   }
 
+  /**
+   * Asks the relay to wake phones that are offline (Web Push). The message carries nothing: the relay
+   * sends an empty push and the phone shows a generic "Claude needs you". At most one per 15 seconds.
+   */
+  nudge() {
+    const now = this.now();
+    if (!this.signedIn || now - (this.lastNudge || 0) < 15000) return false;
+    this.lastNudge = now;
+    return this.sendRaw({ t: 'push' });
+  }
+
   sendRaw(obj) {
     const ws = this.ws;
     if (!ws || ws.readyState !== 1) return false;

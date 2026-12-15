@@ -185,6 +185,18 @@ function diffSplitHtml(rows) {
 
 // ================================================================== timeline steps
 const TOOL_ICONS = { Bash: 'terminal', BashOutput: 'terminal', KillShell: 'terminal', KillBash: 'terminal', PowerShell: 'terminal', Read: 'file', Write: 'filePlus', Edit: 'fileDiff', MultiEdit: 'fileDiff', NotebookEdit: 'fileDiff', Grep: 'search', Glob: 'folder', WebFetch: 'globe', WebSearch: 'globe', TodoWrite: 'todo', Agent: 'bot', Task: 'bot', Skill: 'sparkle', SendMessage: 'message', ExitPlanMode: 'plan', EnterPlanMode: 'plan', AskUserQuestion: 'message', Workflow: 'tree', Monitor: 'eye', ToolSearch: 'search' };
+/** Each kind of step has its own hue (docs/design.md): shell orange, reading sky, edits green, web teal, agents violet, MCP pink. */
+function toolCat(name) {
+  if (/^mcp__/.test(name)) return 'mcp';
+  if (/^(Bash|BashOutput|KillShell|KillBash|PowerShell|Monitor)$/.test(name)) return 'shell';
+  if (/^(Read|Grep|Glob|LS|NotebookRead|ToolSearch)$/.test(name)) return 'read';
+  if (/^(Edit|Write|MultiEdit|NotebookEdit)$/.test(name)) return 'edit';
+  if (/^(WebFetch|WebSearch)$/.test(name)) return 'web';
+  if (/^(Agent|Task|SendMessage|Workflow|TaskStop)$/.test(name)) return 'agent';
+  if (/^(TodoWrite|ExitPlanMode|EnterPlanMode)$/.test(name)) return 'plan';
+  if (name === 'Skill') return 'skill';
+  return 'other';
+}
 function toolIcon(name) { return /^mcp__/.test(name) ? 'plug' : TOOL_ICONS[name] || 'zap'; }
 
 /** A step on the timeline rail: node (icon in a status ring), title row, optional expandable body. */
@@ -199,7 +211,7 @@ function toolNode(b) {
   if (b.name === 'Agent' || b.name === 'Task') return agentCard(b);
   if (b.name === 'Workflow') {
     const el = stepEl('tool workflow run', 'tree', true);
-    el.dataset.tool = b.id; el.dataset.name = b.name;
+    el.dataset.tool = b.id; el.dataset.name = b.name; el.dataset.cat = 'agent';
     el.querySelector('.tn').textContent = 'Workflow';
     const i = b.input || {};
     const ta = el.querySelector('.ta'); ta.classList.add('plain');
@@ -210,7 +222,7 @@ function toolNode(b) {
     return el;
   }
   const el = stepEl('tool run', toolIcon(b.name), true);
-  el.dataset.tool = b.id; el.dataset.name = b.name;
+  el.dataset.tool = b.id; el.dataset.name = b.name; el.dataset.cat = toolCat(b.name);
   // Remember each call's file, so its result (e.g. a Read) can be highlighted by language.
   S.toolInputs = S.toolInputs || new Map();
   if (b.input && (b.input.file_path || b.input.notebook_path)) S.toolInputs.set(b.id, b.input.file_path || b.input.notebook_path);
@@ -394,4 +406,123 @@ function paintWorkflowStep(el) {
   el.querySelector('.meta').textContent = children.length ? `${done}/${children.length}` : '';
   el.classList.toggle('run', wf.status === 'running'); el.classList.toggle('ok', wf.status === 'completed'); el.classList.toggle('err', wf.status === 'failed');
   box.innerHTML = children.length ? `<ul class="tree flat">${children.map(c => `<li>${agentNodeHtml(c, kids, 1)}</li>`).join('')}</ul>` : '<p class="sub">Starting agents…</p>';
+}
+
+// ================================================================== agent map: graph view
+const NODE_W = 182, NODE_H = 60, GAP_X = 40, GAP_Y = 12, PAD = 20;
+const svgEsc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const clip = (s, n) => { s = String(s || ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
+
+/** Left-to-right tidy tree: depth → x, leaves stack vertically (phones scroll down, not sideways). */
+function layoutGraph(list, session) {
+  const { roots, kids } = agentTree(list);
+  const tasks = list.filter(a => !isAgentTask(a) && !isWorkflowTask(a));
+  const root = { root: true, description: session.title || 'Main agent', status: session.state === 'running' ? 'running' : 'completed', model: session.model };
+  const children = new Map([[root, [...roots, ...tasks]]]);
+  for (const [k, v] of kids) children.set(k, v);
+  const nodes = [], edges = [];
+  let leafY = 0;
+  const place = (n, depth) => {
+    const ch = (children.get(n) || []).slice().sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0));
+    const node = { n, x: PAD + depth * (NODE_W + GAP_X), y: 0, depth };
+    nodes.push(node);
+    if (!ch.length) { node.y = PAD + leafY; leafY += NODE_H + GAP_Y; }
+    else {
+      const placed = ch.map(c => place(c, depth + 1));
+      node.y = (placed[0].y + placed[placed.length - 1].y) / 2;
+      for (const c of placed) edges.push({ from: node, to: c });
+    }
+    return node;
+  };
+  place(root, 0);
+  const width = Math.max(...nodes.map(n => n.x + NODE_W)) + PAD;
+  const height = Math.max(PAD * 2 + NODE_H, leafY + PAD);
+  return { nodes, edges, width, height };
+}
+
+function nodeKind(a) {
+  if (a.root) return { icon: 'sparkle', hue: 'gold', sub: [a.model ? modelName(a.model) : null, 'orchestrator'].filter(Boolean).join(' · ') };
+  if (isWorkflowTask(a)) return { icon: 'tree', hue: 'blue', sub: 'workflow' };
+  if (!isAgentTask(a)) return { icon: a.taskType === 'local_bash' ? 'terminal' : 'eye', hue: 'orange', sub: TASK_TYPES[a.taskType] || a.taskType || 'task' };
+  return { icon: 'bot', hue: 'violet', sub: [a.subagentType || 'agent', a.model ? modelName(a.model) : null].filter(Boolean).join(' · ') };
+}
+
+function agentGraphSvg(list, session) {
+  const { nodes, edges, width, height } = layoutGraph(list, session);
+  const stOf = a => a.status === 'running' ? 'run' : a.status === 'completed' ? 'ok' : (a.status === 'failed' || a.status === 'killed') ? 'err' : 'idle';
+  const path = (a, b) => { const x1 = a.x + NODE_W, y1 = a.y + NODE_H / 2, x2 = b.x, y2 = b.y + NODE_H / 2, m = (x1 + x2) / 2; return `M${x1},${y1} C${m},${y1} ${m},${y2} ${x2},${y2}`; };
+  const edgeSvg = edges.map(e => { const st = stOf(e.to.n); return `<path class="ge ${st}" d="${path(e.from, e.to)}"/>`; }).join('');
+  const nodeSvg = nodes.map(g => {
+    const a = g.n, k = nodeKind(a), st = a.root ? (a.status === 'running' ? 'run' : 'ok') : stOf(a);
+    const dur = a.usage && a.usage.duration_ms ? fmtDur(a.usage.duration_ms) : a.endedAt && a.startedAt ? fmtDur(a.endedAt - a.startedAt) : a.status === 'running' && a.startedAt ? fmtDur(Date.now() - a.startedAt) : '';
+    const tok = a.usage && a.usage.total_tokens ? fmtTok(a.usage.total_tokens) : '';
+    const key = a.root ? '' : (a.toolUseId || a.id);
+    return `<g class="gn ${st}${a.root ? ' root' : ''}" style="--hue:var(--c-${k.hue})" transform="translate(${g.x},${g.y})"${key ? ` data-key="${svgEsc(key)}" data-task="${isAgentTask(a) || isWorkflowTask(a) ? '' : '1'}" tabindex="0" role="button"` : ''}>
+      <rect class="gn-bg" width="${NODE_W}" height="${NODE_H}" rx="14"/>
+      <rect class="gn-bar" x="0" y="10" width="3.5" height="${NODE_H - 20}" rx="2"/>
+      <circle class="gn-ic" cx="27" cy="${NODE_H / 2}" r="15"/>
+      <g transform="translate(19,${NODE_H / 2 - 8}) scale(.6667)" class="gn-icon">${ICON_PATHS[k.icon] || ''}</g>
+      <text class="gn-t" x="50" y="25">${svgEsc(clip(a.description || 'Agent', 22))}</text>
+      <text class="gn-s" x="50" y="43">${svgEsc(clip([k.sub, dur, tok].filter(Boolean).join(' · '), 30))}</text>
+      ${st === 'run' ? `<circle class="gn-live" cx="${NODE_W - 13}" cy="13" r="4"/>` : st === 'err' ? `<circle class="gn-bad" cx="${NODE_W - 13}" cy="13" r="4"/>` : ''}
+    </g>`;
+  }).join('');
+  const rootY = (nodes[0] || {}).y || 0;
+  return { rootY, svg: `<svg class="agraph" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" style="width:${width}px;height:${height}px" xmlns="http://www.w3.org/2000/svg"><g class="ge-layer">${edgeSvg}</g><g>${nodeSvg}</g></svg>`, width, height };
+}
+
+/** The map with pan / pinch / wheel zoom, fit and zoom buttons. */
+function agentGraphEl(list, session) {
+  const { svg, width, height, rootY } = agentGraphSvg(list, session);
+  const layoutRootY = rootY;
+  const wrap = document.createElement('div'); wrap.className = 'graph';
+  wrap.innerHTML = `<div class="graph-stage">${svg}</div><div class="graph-tools"><button class="code-btn" data-z="in" aria-label="Zoom in">${icon('plus')}</button><button class="code-btn" data-z="out" aria-label="Zoom out"><svg class="ico" viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button><button class="code-btn" data-z="fit" aria-label="Fit">${icon('split')}</button></div>`;
+  const stage = wrap.querySelector('.graph-stage'), el = wrap.querySelector('svg');
+  let s = 1, tx = 0, ty = 0;
+  // Pan and zoom move the viewBox, not a CSS transform: the vectors are redrawn at every zoom, so text stays sharp.
+  el.style.width = '100%'; el.style.height = '100%';
+  const apply = () => {
+    const W = stage.clientWidth || 340, H = stage.clientHeight || 420;
+    el.setAttribute('viewBox', `${(-tx / s).toFixed(2)} ${(-ty / s).toFixed(2)} ${(W / s).toFixed(2)} ${(H / s).toFixed(2)}`);
+  };
+  if (window.ResizeObserver) new ResizeObserver(() => apply()).observe(stage);
+  // Fit the whole map when it stays readable; otherwise keep text legible (>= 0.72) and start at the orchestrator.
+  const fit = () => {
+    const W = wrap.clientWidth || 340, H = wrap.clientHeight || 420;
+    const whole = Math.min(1, W / width, H / height);
+    s = Math.max(whole, Math.min(1, .72));
+    if (s === whole) { tx = (W - width * s) / 2; ty = (H - height * s) / 2; }
+    else { tx = 8; const rootY = (layoutRootY || height / 2) * s; ty = Math.min(8, Math.max(H - height * s - 8, H / 2 - rootY - NODE_H * s / 2)); }
+    apply();
+  };
+  const zoomAt = (f, cx, cy) => { const ns = Math.min(2.5, Math.max(.25, s * f)); tx = cx - (cx - tx) * (ns / s); ty = cy - (cy - ty) * (ns / s); s = ns; apply(); };
+  wrap.querySelector('.graph-tools').onclick = e => { const b = e.target.closest('[data-z]'); if (!b) return; const r = wrap.getBoundingClientRect(); if (b.dataset.z === 'fit') fit(); else zoomAt(b.dataset.z === 'in' ? 1.25 : .8, r.width / 2, r.height / 2); };
+  // Pointer pan & pinch
+  const pts = new Map(); let last = null, moved = 0;
+  stage.addEventListener('pointerdown', e => { pts.set(e.pointerId, { x: e.clientX, y: e.clientY }); stage.setPointerCapture(e.pointerId); moved = 0; last = null; });
+  stage.addEventListener('pointermove', e => {
+    if (!pts.has(e.pointerId)) return;
+    const prev = pts.get(e.pointerId); pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pts.size === 1) { tx += e.clientX - prev.x; ty += e.clientY - prev.y; moved += Math.abs(e.clientX - prev.x) + Math.abs(e.clientY - prev.y); apply(); }
+    else if (pts.size === 2) {
+      const [a, b] = [...pts.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y);
+      const r = wrap.getBoundingClientRect();
+      if (last) zoomAt(d / last, (a.x + b.x) / 2 - r.left, (a.y + b.y) / 2 - r.top);
+      last = d; moved += 10;
+    }
+  });
+  const up = e => { pts.delete(e.pointerId); if (pts.size < 2) last = null; };
+  stage.addEventListener('pointerup', e => {
+    const was = moved; up(e);
+    if (was > 6) return;
+    const g = document.elementFromPoint(e.clientX, e.clientY);
+    const n = g && g.closest && g.closest('.gn[data-key]');
+    if (!n) return;
+    const a = (S.agents || []).find(x => (x.toolUseId || x.id) === n.dataset.key);
+    if (n.dataset.task && a) showTaskOutput(a); else openAgent(n.dataset.key);
+  });
+  stage.addEventListener('pointercancel', up);
+  stage.addEventListener('wheel', e => { e.preventDefault(); const r = wrap.getBoundingClientRect(); zoomAt(e.deltaY < 0 ? 1.12 : .89, e.clientX - r.left, e.clientY - r.top); }, { passive: false });
+  requestAnimationFrame(fit);
+  return wrap;
 }

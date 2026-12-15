@@ -113,6 +113,17 @@ class Bridge extends EventEmitter {
     // Use-anywhere link through a relay (GitHub sign-in, end-to-end encrypted). Approved relay
     // phones become ordinary live clients (see addClient), so they get exactly the local protocol.
     this.relay = new RelayLink({ bridge: this, home: opts.relayHome || HOME, log: this.log });
+    // A phone you already approved can approve the next one (no VS Code needed): show the request to every connected client.
+    this.relay.on('approval', a => { this.broadcastState(); this.broadcast('phone-request', { name: a.name, login: a.login }); this.relay.nudge(); });
+    this.relay.on('approval-ended', () => this.broadcastState());
+    // A VS Code window that can host the bridge connected to this one (the background service hands over to it).
+    this.live.on('window', w => { if (w.canHost) this.emit('host-wanted', w); });
+  }
+
+  /** Nothing would be lost by stopping now: no phone-started turn is running and nothing waits for an answer. */
+  canYield() {
+    for (const o of this.owned.values()) if (o.state === 'running' || o.state === 'starting') return false;
+    return this.pending.size === 0 && this.relay.pendingRequests().length === 0;
   }
 
   get hookToken() { return this.auth.hookToken; }
@@ -287,6 +298,8 @@ class Bridge extends EventEmitter {
       sessions: [...this.sessions.values()].filter(s => !s.id.startsWith('new-')).sort((a, b) => b.lastEvent - a.lastEvent).slice(0, 40).map(s => this.publicSession(s)),
       pending: [...this.pending.values()].map(p => this.publicPending(p)),
       phones: [...this.clients].filter(c => c.deviceId !== 'local').length,
+      service: !!this.opts.service,
+      phoneRequests: this.relay.pendingRequests().map(r => ({ phoneId: r.phoneId, requestId: r.requestId, name: r.name, code: r.code, expires: r.expires })),
     };
   }
 
@@ -457,6 +470,7 @@ class Bridge extends EventEmitter {
     this.broadcast('pending', this.publicPending(p));
     this.broadcastState();
     this.emit('pending', this.publicPending(p));
+    this.relay.nudge();   // wakes phones that are offline (an empty Web Push through the relay)
     return p;
   }
 
@@ -1178,6 +1192,17 @@ class Bridge extends EventEmitter {
     if (p === '/api/pairing-code' && m === 'POST') {
       if (req.who.kind !== 'local') return this.json(res, 403, { error: 'Only this computer can create pairing codes' });
       return this.json(res, 200, this.auth.newPairingCode());
+    }
+    if (p === '/api/relay/decide' && m === 'POST') {
+      // Any trusted client (a paired or approved phone, or this computer) can answer a new phone's request,
+      // after comparing the safety code. A phone that is still waiting is not a client yet, so it can't approve itself.
+      const b = await this.readBody(req);
+      if (typeof b.phoneId !== 'string' || typeof b.requestId !== 'string') return this.json(res, 400, { error: 'bad request' });
+      const by = req.who.kind === 'local' ? 'this computer' : req.who.device ? `"${req.who.device.name}"` : 'a device';
+      const ok = b.allow === true ? this.relay.approve(b.phoneId, b.requestId) : this.relay.deny(b.phoneId, b.requestId);
+      if (!ok) return this.json(res, 409, { error: 'That request is no longer waiting. Ask the phone to try again.' });
+      this.log(`relay: ${b.allow === true ? 'approved' : 'denied'} by ${by}`);
+      return this.json(res, 200, { ok: true });
     }
     if (p === '/api/devices' && m === 'GET') return this.json(res, 200, { devices: this.auth.devices(), me: req.who.kind === 'device' ? req.who.device.id : null });
     if ((mm = p.match(/^\/api\/devices\/(\w{1,40})$/)) && m === 'DELETE') {

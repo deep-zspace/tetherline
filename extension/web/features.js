@@ -22,6 +22,7 @@ function openSessionMenu() {
         const row = document.createElement('div'); row.className = 'opt-row ' + cls;
         row.innerHTML = `<span class="ico">${icon(ico)}</span><div class="main"><b></b><small></small></div>${fn ? `<span class="go">${icon('chevron')}</span>` : ''}`;
         row.querySelector('b').textContent = label; row.querySelector('small').textContent = small || '';
+        if (ICON_HUE[ico]) row.style.setProperty('--hue', `var(--c-${ICON_HUE[ico]})`);
         if (fn) row.onclick = fn;
         list.appendChild(row);
       };
@@ -462,4 +463,69 @@ function renderUpdateNote() {
   box.innerHTML = `<span class="un-ico">${icon('arrowDown')}</span><div class="un-main"><b>Update available</b>${lines.map(l => `<small>${esc(l)}</small>`).join('')}</div><button class="link" data-upd>Get it</button><button class="un-x" aria-label="Dismiss" data-upd-x>${icon('x')}</button>`;
   box.querySelector('[data-upd]').onclick = () => { if (NATIVE && NATIVE.openExternal) NATIVE.openExternal(RELEASES); else window.open(RELEASES, '_blank', 'noopener'); };
   box.querySelector('[data-upd-x]').onclick = () => { store.set('cr.updSkip', latest); box.hidden = true; };
+}
+
+// ================================================================== Web Push (app closed)
+/**
+ * When the hosted web app is closed (or the phone locked), the relay can wake it with an empty push.
+ * Only for the hosted app signed in to a relay: the Android app has its own notifications, and a
+ * bridge served over plain http can't use service workers.
+ */
+function pushSupported() {
+  return !NATIVE && Relay.signedIn && window.isSecureContext && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+}
+function relayCall(method, p, body) {
+  const st = Relay.state;
+  return fetch(st.url + p, { method, headers: { Authorization: 'Bearer ' + st.token, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, cache: 'no-store', credentials: 'omit' })
+    .then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || `Relay error ${r.status}`); return j; });
+}
+async function pushRegistration() { return navigator.serviceWorker.register('sw.js', { scope: './' }); }
+async function pushState() {
+  if (!pushSupported()) return 'unsupported';
+  if (Notification.permission === 'denied') return 'blocked';
+  try { const reg = await navigator.serviceWorker.getRegistration('./'); const sub = reg && await reg.pushManager.getSubscription(); return sub && store.get('cr.push') === '1' ? 'on' : 'off'; }
+  catch { return 'off'; }
+}
+async function enablePush() {
+  if ((await Notification.requestPermission()) !== 'granted') throw new Error('Notifications are blocked for this site. Allow them in the browser settings.');
+  const reg = await pushRegistration();
+  await navigator.serviceWorker.ready;
+  const { key } = await relayCall('GET', '/api/push/key');
+  let sub = await reg.pushManager.getSubscription();
+  // A subscription made for another relay key can't be reused.
+  const cur = sub && sub.options && sub.options.applicationServerKey;
+  if (sub && cur && b64uOf(cur) !== key) { await sub.unsubscribe(); sub = null; }
+  if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uBytes(key) });
+  await relayCall('POST', '/api/push', { endpoint: sub.endpoint });
+  store.set('cr.push', '1');
+}
+async function disablePush() {
+  store.set('cr.push', '0');
+  try { await relayCall('DELETE', '/api/push'); } catch { /* signed out or offline: the subscription expires on its own */ }
+  try { const reg = await navigator.serviceWorker.getRegistration('./'); const sub = reg && await reg.pushManager.getSubscription(); if (sub) await sub.unsubscribe(); } catch { /* ignore */ }
+}
+function b64uBytes(s) { const b = atob(s.replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(b, c => c.charCodeAt(0)); }
+function b64uOf(buf) { return btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+
+/** The Settings row: "Notify when the app is closed". */
+async function pushSettingRow(item) {
+  if (!pushSupported()) return;
+  const st = await pushState();
+  const label = { on: 'On', off: 'Off', blocked: 'Blocked in browser settings' }[st];
+  item('phone', 'Notify when the app is closed', label, async () => {
+    try {
+      if (st === 'on') { await disablePush(); toast('Closed-app notifications off'); }
+      else { await enablePush(); toast("You'll get a notification when Claude needs you, even with the app closed"); }
+    } catch (e) { toast(e.message, 'error'); }
+    openSettings();
+  });
+}
+/** Keeps the relay's copy of this phone's push address current (browsers rotate them now and then). */
+async function refreshPush() {
+  if (store.get('cr.push') !== '1' || !pushSupported() || Notification.permission !== 'granted') return;
+  try {
+    const reg = await navigator.serviceWorker.getRegistration('./');
+    const sub = reg && await reg.pushManager.getSubscription();
+    if (sub) await relayCall('POST', '/api/push', { endpoint: sub.endpoint }); else await enablePush();
+  } catch { /* try again next start */ }
 }

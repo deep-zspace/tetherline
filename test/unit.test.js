@@ -221,3 +221,54 @@ test('the web app declares the same version as the extension (update notices rel
   assert.ok(v, 'index.html has a tetherline-version meta tag');
   assert.equal(v[1], pkg.version);
 });
+
+test('background service: hosts the bridge, then hands it to a VS Code window that asks', async t => {
+  const { spawn } = require('child_process');
+  const net = require('net');
+  const http = require('http');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-svc-'));
+  const port = await new Promise(r => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+  const child = spawn(process.execPath, [path.join(__dirname, '..', 'extension', 'bridge', 'service.js'), '--port', String(port), '--host', '127.0.0.1', '--claude', '/nonexistent/claude'],
+    { env: { ...process.env, TETHERLINE_HOME: home }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = ''; child.stdout.on('data', d => { out += d; }); child.stderr.on('data', d => { out += d; });
+  t.after(() => { child.kill('SIGTERM'); });
+  const ping = () => new Promise(r => { const q = http.get({ host: '127.0.0.1', port, path: '/api/ping', timeout: 1000 }, res => { let d = ''; res.on('data', c => { d += c; }); res.on('end', () => r(d.includes('tetherline'))); }); q.on('error', () => r(false)); q.on('timeout', () => { q.destroy(); r(false); }); });
+  const until = async (fn, ms, what) => { const end = Date.now() + ms; while (Date.now() < end) { if (await fn()) return; await new Promise(r => setTimeout(r, 100)); } assert.fail(`timed out: ${what}\n${out}`); };
+  await until(ping, 8000, 'service hosts the bridge');
+  const { hookToken } = JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8'));
+  const { socketPath } = require('../extension/bridge/auth');
+  // A window that can't host (bridge stopped by the user) is just an agent: the service keeps hosting.
+  const agent = net.connect(socketPath(home));
+  await new Promise(r => agent.on('connect', r));
+  agent.write(JSON.stringify({ t: 'hello', kind: 'window', token: hookToken, folders: [], canHost: false }) + '\n');
+  await new Promise(r => setTimeout(r, 600));
+  assert.equal(await ping(), true);
+  // A window that wants to host gets the bridge.
+  const win = net.connect(socketPath(home));
+  const closed = new Promise(r => win.on('close', r));
+  win.on('error', () => {});
+  await new Promise(r => win.on('connect', r));
+  win.write(JSON.stringify({ t: 'hello', kind: 'window', token: hookToken, folders: [], canHost: true }) + '\n');
+  await closed;   // the service stopped hosting, which closes the window's link (the window then starts its own bridge)
+  await until(async () => !(await ping()), 3000, 'port released');
+  assert.match(out, /handing the bridge to VS Code/);
+  agent.destroy();
+});
+
+test('background service files: quoted ExecStart (systemd) and escaped launch agent (macOS)', () => {
+  const Module = require('module');
+  const orig = Module._resolveFilename;
+  Module._resolveFilename = function (req, ...rest) { return req === 'vscode' ? require.resolve('./unit.test.js') : orig.call(this, req, ...rest); };
+  let ext;
+  try { ext = require('../extension/extension.js'); } finally { Module._resolveFilename = orig; }
+  const argv = ['/snap/code/current/usr/share/code/code', '/home/a b/.tetherline/service/bridge/service.js', '--port', '8765', '--host', '0.0.0.0', '--claude', 'cl"aude%x'];
+  const unit = ext._test.serviceFileText('linux', argv, '/usr/bin:/home/a b/bin', '/x.log');
+  assert.match(unit, /^ExecStart="\/snap\/code\/current\/usr\/share\/code\/code" "\/home\/a b\/\.tetherline\/service\/bridge\/service\.js" "--port" "8765"/m);
+  assert.ok(unit.includes('"cl\\"aude%%x"'), 'quotes escaped and % doubled');
+  assert.ok(unit.includes('Environment=ELECTRON_RUN_AS_NODE=1'));
+  assert.ok(unit.includes('Environment="PATH=/usr/bin:/home/a b/bin"'));
+  const plist = ext._test.serviceFileText('darwin', ['/A&B/<code>', 'x'], '/usr/bin', '/l.log');
+  assert.ok(plist.includes('<string>/A&amp;B/&lt;code&gt;</string><string>x</string>'));
+  assert.ok(plist.includes('<key>KeepAlive</key><true/>'));
+  assert.throws(() => ext._test.serviceFileText('win32', argv, '', ''), /Linux or macOS/);
+});

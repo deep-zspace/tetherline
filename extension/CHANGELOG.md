@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.9.0
+
+- **Keeps running when VS Code is closed** (opt in: **Remote** → **Keep running when VS Code is closed**). A small
+  user service (systemd on Linux, launchd on macOS) hosts the bridge whenever no VS Code window does, with the
+  same keys, phones and relay sign-in. Start sessions from the phone any time the computer is on. When you open
+  VS Code it takes the bridge back as soon as nothing is mid-turn, so its tabs, pairing screen and prompts work
+  as before.
+- **Approve a new phone from a phone you already approved.** The request shows up on your other phones with the
+  safety code to compare, so you don't need VS Code to add a phone. VS Code still asks too.
+- **Notifications with the web app closed** (Web Push, Settings → **Notify when the app is closed**). The relay
+  sends an empty push to phones that are offline when Claude needs you; nothing about your session is in it. Each
+  account gets its own push key, made by the relay. The Android app keeps its own notifications.
+- **Agent map as a graph:** the orchestrator, workflows, agents and background tasks laid out as a tree you can
+  pan and zoom, with live edges, status colours and a list view.
+- **New colours:** graphite background with the gold accent, and a colour per kind of step (reads, edits,
+  commands, web, agents, MCP, plans) across the timeline, cards, menus, settings and the status line.
+- Approval cards show what kind of tool is asking. The status line shows the step Claude is on right now.
+- Compact composer on narrow phones (nothing gets cut off).
+
 ## 0.8.0
 
 - **Everything the VS Code panel can do, from the phone:**

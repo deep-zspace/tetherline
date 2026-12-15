@@ -314,7 +314,7 @@ public class MainActivity extends Activity {
 
     void styleSystemBars() {
         boolean dark = darkBars;
-        int bg = dark ? Color.parseColor("#0b120f") : Color.parseColor("#f7faf8");
+        int bg = dark ? Color.parseColor("#141519") : Color.parseColor("#f5f6f9");
         getWindow().getDecorView().setBackgroundColor(bg);
         if (web != null) web.setBackgroundColor(bg);
         if (root != null) root.setBackgroundColor(bg);

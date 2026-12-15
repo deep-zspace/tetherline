@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { startRelay } from '../src/node.mjs';
-import { signState, allowedReturn, parseReturnUrls, Limiter, sha256 } from '../src/core.mjs';
+import { signState, allowedReturn, parseReturnUrls, Limiter, sha256, pushEndpointOk, b64u } from '../src/core.mjs';
 
 const require = createRequire(import.meta.url);
 const E2E = require('../../extension/web/e2e.js');
@@ -22,7 +22,9 @@ const USERS = {
   1001: { id: 1001, login: 'alice', name: 'Alice <script>', avatar_url: 'https://avatars.githubusercontent.com/u/1001?v=4' },
   2002: { id: 2002, login: 'bob', name: 'Bob', avatar_url: 'https://evil.example/x.png' },
   3003: { id: 3003, login: 'carol', name: 'Carol', avatar_url: 'https://avatars.githubusercontent.com/u/3003' },
+  4004: { id: 4004, login: 'dana', name: 'Dana', avatar_url: 'https://avatars.githubusercontent.com/u/4004' },
 };
+const pushCalls = [];
 const ghCalls = [];
 const issuedTokens = new Set();
 // Device flow: each device code belongs to the user `nextDeviceUser` names ('deny': the user refused).
@@ -65,6 +67,10 @@ async function fakeGitHub(url, init = {}) {
     return m && USERS[m[1]] ? Response.json(USERS[m[1]]) : new Response('{"message":"Bad credentials"}', { status: 401 });
   }
   if (url === 'https://api.github.com/applications/x/token' && init.method === 'DELETE') return new Response(null, { status: 204 });
+  if (url.startsWith('https://fcm.googleapis.com/fcm/send/')) {
+    pushCalls.push({ url, init });
+    return new Response(null, { status: url.endsWith('/gone') ? 410 : 201 });
+  }
   throw new Error('unexpected fetch ' + url);
 }
 
@@ -628,5 +634,67 @@ describe('persistence', () => {
     fs.writeFileSync(bad, '{oops');
     await assert.rejects(startRelay({ port: 0, host: '127.0.0.1', dataFile: bad, env: {} }));
     assert.equal(fs.readFileSync(bad, 'utf8'), '{oops');
+  });
+});
+
+// ------------------------------------------------------------------ Web Push
+describe('web push', () => {
+  test('only known push services are accepted', () => {
+    for (const ok of ['https://fcm.googleapis.com/fcm/send/abc', 'https://updates.push.services.mozilla.com/wpush/v2/x', 'https://web.push.apple.com/QX', 'https://db5p.notify.windows.com/w/?token=x']) assert.ok(pushEndpointOk(ok), ok);
+    for (const bad of ['http://fcm.googleapis.com/x', 'https://evil.example/x', 'https://fcm.googleapis.com.evil.example/x', 'https://user@fcm.googleapis.com/x', 'https://fcm.googleapis.com:8443/x', 'https://127.0.0.1/x', 'x', null, 'https://fcm.googleapis.com/' + 'a'.repeat(1100)]) assert.equal(pushEndpointOk(bad), false, String(bad).slice(0, 60));
+  });
+
+  test('a computer wakes offline phones with an empty, VAPID-signed push', async () => {
+    const pc = await computer(4004, 'Desk');
+    const p1 = await phone(4004, 'Pixel');
+    const p2 = await phone(4004, 'iPad');
+    const k = await api('/api/push/key', { token: p1.token });
+    assert.equal(k.status, 200, k.text);
+    assert.equal(b64u.dec(k.json.key).length, 65, 'uncompressed P-256 point');
+    assert.equal((await api('/api/push/key', { token: p2.token })).json.key, k.json.key, 'one key per account');
+    assert.equal((await api('/api/push', { method: 'POST', token: p1.token, body: { endpoint: 'https://evil.example/hook' } })).status, 400);
+    assert.equal((await api('/api/push', { method: 'POST', token: pc.token, body: { endpoint: 'https://fcm.googleapis.com/fcm/send/pc' } })).status, 403, 'computers get no pushes');
+    assert.equal((await api('/api/push', { method: 'POST', token: p1.token, body: { endpoint: 'https://fcm.googleapis.com/fcm/send/p1' } })).status, 200);
+    assert.equal((await api('/api/push', { method: 'POST', token: p2.token, body: { endpoint: 'https://fcm.googleapis.com/fcm/send/gone' } })).status, 200);
+
+    // p1 is online: it hears about things over its socket, so only the offline p2 gets a push.
+    const s1 = connect(p1.token); assert.ok(await s1.opened);
+    const sc = connect(pc.token); assert.ok(await sc.opened);
+    pushCalls.length = 0;
+    sc.send({ t: 'push' });
+    for (let i = 0; i < 40 && !pushCalls.length; i++) await sleep(25);
+    assert.deepEqual(pushCalls.map(c => c.url), ['https://fcm.googleapis.com/fcm/send/gone']);
+    const c = pushCalls[0];
+    assert.equal(c.init.body, undefined, 'no payload');
+    assert.equal(c.init.headers.TTL, '3600');
+    const m = /^vapid t=([^.]+)\.([^.]+)\.([^,]+), k=(.+)$/.exec(c.init.headers.Authorization);
+    assert.ok(m, c.init.headers.Authorization);
+    assert.equal(m[4], k.json.key);
+    const claims = JSON.parse(new TextDecoder().decode(b64u.dec(m[2])));
+    assert.equal(claims.aud, 'https://fcm.googleapis.com');
+    assert.ok(claims.exp > Date.now() / 1000 && claims.exp <= Date.now() / 1000 + 24 * 3600);
+    assert.match(claims.sub, /^https:\/\//);
+    const pub = await crypto.subtle.importKey('raw', b64u.dec(m[4]), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+    assert.ok(await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, pub, b64u.dec(m[3]), new TextEncoder().encode(`${m[1]}.${m[2]}`)), 'signature verifies with the account key');
+
+    // 410 Gone: the subscription is dropped. A phone can't trigger pushes. p1 offline now gets one.
+    s1.close(); await s1.closed;
+    for (let i = 0; i < 40; i++) { const d = await api('/api/devices', { token: pc.token }); if (!d.json.devices.find(x => x.id === p1.device.id).online) break; await sleep(25); }
+    const sp = connect(p2.token); assert.ok(await sp.opened);
+    pushCalls.length = 0;
+    sp.send({ t: 'push' });
+    await sleep(150);
+    assert.equal(pushCalls.length, 0, 'phones cannot wake other devices');
+    sp.close(); await sp.closed;
+    sc.send({ t: 'push' });
+    for (let i = 0; i < 40 && !pushCalls.length; i++) await sleep(25);
+    assert.deepEqual(pushCalls.map(x => x.url), ['https://fcm.googleapis.com/fcm/send/p1'], 'gone subscription removed; offline p1 woken');
+    // Throttled: a second nudge right away sends nothing.
+    pushCalls.length = 0;
+    sc.send({ t: 'push' });
+    await sleep(150);
+    assert.equal(pushCalls.length, 0);
+    assert.equal((await api('/api/push', { method: 'DELETE', token: p1.token })).status, 200);
+    sc.close();
   });
 });

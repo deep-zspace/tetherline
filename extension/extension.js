@@ -50,9 +50,14 @@ async function activate(context) {
   reg('tetherline.relaySignIn', relaySignIn);
   reg('tetherline.relaySignOut', relaySignOut);
   reg('tetherline.relayPhones', relayPhones);
+  reg('tetherline.serviceOn', serviceOn);
+  reg('tetherline.serviceOff', serviceOff);
 
   context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => announceFolders()));
   context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(e => {
+    if (e.affectsConfiguration('tetherline.port') || e.affectsConfiguration('tetherline.host') || e.affectsConfiguration('tetherline.claudePath')) {
+      try { refreshService(); } catch (err) { log(`background service: ${err.message}`); }
+    }
     if (e.affectsConfiguration('tetherline.port') || e.affectsConfiguration('tetherline.host') || e.affectsConfiguration('tetherline.allowBypassPermissions')) {
       vscode.window.showInformationMessage('Tetherline: restart the bridge to apply the change.', 'Restart').then(a => { if (a === 'Restart') stopServer().then(() => startServer(true)); });
     }
@@ -60,6 +65,7 @@ async function activate(context) {
   }));
 
   try { installWrapperFiles(); } catch (e) { log(`could not install wrapper: ${e.message}`); }
+  try { refreshService(); } catch (e) { log(`background service: ${e.message}`); }
   if (cfg().get('autoStart', true) && !ctx.globalState.get('bridgeStopped')) await startServer(false);
   render();
   await ensureSync();
@@ -168,7 +174,8 @@ function connectWindowLink() {
   windowLink = { close: () => { try { sock.destroy(); } catch { /* ignore */ } windowLink = null; }, sock };
   let buf = '';
   sock.setEncoding('utf8');
-  sock.on('connect', () => sock.write(JSON.stringify({ t: 'hello', kind: 'window', token, folders: folders(), label: vscode.workspace.name || 'VS Code' }) + '\n'));
+  // canHost: a background service hosting the bridge hands it to this window (see bridge/service.js).
+  sock.on('connect', () => sock.write(JSON.stringify({ t: 'hello', kind: 'window', token, folders: folders(), label: vscode.workspace.name || 'VS Code', canHost: !ctx.globalState.get('bridgeStopped') && cfg().get('autoStart', true) }) + '\n'));
   sock.on('data', async d => {
     buf += d;
     let nl;
@@ -183,7 +190,11 @@ function connectWindowLink() {
     }
   });
   sock.on('error', () => { /* close follows */ });
-  sock.on('close', () => { windowLink = null; });
+  sock.on('close', () => {
+    windowLink = null;
+    // The host went away (VS Code window closed, or the background service handed over): try to host now.
+    if (!bridge && !ctx.globalState.get('bridgeStopped')) { clearTimeout(retryTimer); retryTimer = setTimeout(() => startServer(false), 400 + Math.random() * 600); }
+  });
 }
 
 function announceFolders() {
@@ -317,7 +328,7 @@ function render() {
   const pending = st.pending.length;
   status.text = `$(${sync === 'on' ? 'broadcast' : 'radio-tower'}) Remote${st.phones ? ` · ${st.phones}📱` : ''}${pending ? ` · ${pending} waiting` : ''}`;
   status.tooltip = [
-    `Tetherline${bridge ? '' : ' (hosted by another window)'}`,
+    `Tetherline${bridge ? '' : st.service ? ' (hosted by the background service)' : ' (hosted by another window)'}`,
     `Live sync with Claude tabs: ${sync === 'on' ? 'on' : 'reconnecting'}`,
     `Phones connected: ${st.phones}`,
     `Terminal sessions (hooks): ${st.hooks === 'current' ? 'mirrored' : 'not mirrored'}${st.away ? ', away mode on' : ''}`,
@@ -346,6 +357,9 @@ async function menu() {
     { label: '$(terminal) ' + (hooked ? 'Stop mirroring terminal sessions' : 'Mirror terminal sessions too (hooks)'), detail: 'For `claude` running in a terminal', cmd: hooked ? 'tetherline.uninstallHooks' : 'tetherline.installHooks' },
     ...(hooked ? [{ label: st.away ? '$(eye) Away mode off (terminal sessions)' : '$(eye-closed) Away mode on (terminal sessions)', cmd: 'tetherline.toggleAway' }] : []),
     { label: '$(globe) Open in a browser', cmd: 'tetherline.openInBrowser' },
+    serviceInstalled()
+      ? { label: '$(circle-slash) Stop running in the background', detail: 'This computer is reachable only while VS Code is open', cmd: 'tetherline.serviceOff' }
+      : { label: '$(server-process) Keep running when VS Code is closed', detail: 'Start sessions from your phone any time this computer is on', cmd: 'tetherline.serviceOn' },
     bridge ? { label: '$(debug-stop) Stop the bridge', cmd: 'tetherline.stop' } : { label: '$(play) Start the bridge', cmd: 'tetherline.start' },
     { label: '$(output) Show log', cmd: 'tetherline.showLog' },
   ];
@@ -529,6 +543,148 @@ async function askRelayApproval(b, a) {
   }
 }
 
+// =================================================================== background service
+// A user service (systemd on Linux, launchd on macOS) runs bridge/service.js with VS Code's own runtime.
+// It hosts the bridge only while no VS Code window does, so the computer stays reachable with VS Code
+// closed. It runs a private copy of the bridge (~/.tetherline/service), refreshed when the extension updates.
+const SERVICE_DIR = path.join(HOME, 'service');
+const UNIT = path.join(os.homedir(), '.config', 'systemd', 'user', 'tetherline.service');
+const PLIST_LABEL = 'dev.tetherline.bridge';
+const PLIST = path.join(os.homedir(), 'Library', 'LaunchAgents', PLIST_LABEL + '.plist');
+const serviceFile = () => process.platform === 'darwin' ? PLIST : process.platform === 'linux' ? UNIT : null;
+function serviceInstalled() { const f = serviceFile(); return !!f && fs.existsSync(f); }
+
+function run(cmd, args) {
+  return new Promise((resolve, reject) => execFile(cmd, args, { timeout: 15000 }, (err, stdout, stderr) => err ? reject(new Error((stderr || err.message).trim())) : resolve(stdout)));
+}
+
+function copyDir(from, to) {
+  fs.mkdirSync(to, { recursive: true, mode: 0o700 });
+  for (const e of fs.readdirSync(from, { withFileTypes: true })) {
+    const a = path.join(from, e.name), b = path.join(to, e.name);
+    if (e.isDirectory()) copyDir(a, b); else if (e.isFile()) fs.copyFileSync(a, b);
+  }
+}
+
+/** Copies the bridge, the web app and package.json (the bridge reports its version from it). */
+function copyServiceFiles() {
+  const tmp = `${SERVICE_DIR}.new-${process.pid}`, old = `${SERVICE_DIR}.old-${process.pid}`;
+  fs.rmSync(tmp, { recursive: true, force: true });
+  copyDir(path.join(ctx.extensionPath, 'bridge'), path.join(tmp, 'bridge'));
+  copyDir(path.join(ctx.extensionPath, 'web'), path.join(tmp, 'web'));
+  fs.copyFileSync(path.join(ctx.extensionPath, 'package.json'), path.join(tmp, 'package.json'));
+  if (fs.existsSync(SERVICE_DIR)) fs.renameSync(SERVICE_DIR, old);
+  fs.renameSync(tmp, SERVICE_DIR);
+  fs.rmSync(old, { recursive: true, force: true });
+}
+
+function serviceArgs() {
+  return [nodeRuntime(), path.join(SERVICE_DIR, 'bridge', 'service.js'), '--port', String(cfg().get('port', 8765)), '--host', cfg().get('host', '0.0.0.0'), '--claude', cfg().get('claudePath', 'claude')];
+}
+
+/** The unit (Linux) or launch agent (macOS) text for the background service. Pure, so tests can check it. */
+function serviceFileText(platform, argv, envPath, logFile) {
+  if (platform === 'linux') {
+    // systemd quoting: double quotes, with \ and " escaped and % doubled.
+    const q = v => '"' + String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%') + '"';
+    return `[Unit]
+Description=Tetherline bridge (phone remote for Claude Code)
+After=network-online.target
+
+[Service]
+Environment=ELECTRON_RUN_AS_NODE=1
+Environment=${q('PATH=' + envPath)}
+ExecStart=${argv.map(q).join(' ')}
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+`;
+  }
+  if (platform === 'darwin') {
+    const x = v => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>${PLIST_LABEL}</string>
+  <key>ProgramArguments</key><array>${argv.map(a => `<string>${x(a)}</string>`).join('')}</array>
+  <key>EnvironmentVariables</key><dict><key>ELECTRON_RUN_AS_NODE</key><string>1</string><key>PATH</key><string>${x(envPath)}</string></dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>${x(logFile)}</string>
+  <key>StandardErrorPath</key><string>${x(logFile)}</string>
+</dict></plist>
+`;
+  }
+  throw new Error('The background service needs Linux or macOS.');
+}
+
+function writeServiceFile() {
+  const text = serviceFileText(process.platform, serviceArgs(), process.env.PATH || '/usr/local/bin:/usr/bin:/bin', path.join(HOME, 'service.log'));
+  const file = serviceFile();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  writeAtomic(file, text, 0o644);
+}
+
+async function restartService() {
+  if (process.platform === 'linux') {
+    await run('systemctl', ['--user', 'daemon-reload']);
+    await run('systemctl', ['--user', 'enable', 'tetherline.service']);
+    await run('systemctl', ['--user', 'restart', 'tetherline.service']);
+  } else if (process.platform === 'darwin') {
+    const dom = `gui/${process.getuid()}`;
+    try { await run('launchctl', ['bootout', `${dom}/${PLIST_LABEL}`]); } catch { /* not loaded */ }
+    await run('launchctl', ['bootstrap', dom, PLIST]);
+  }
+}
+
+async function serviceOn() {
+  try {
+    copyServiceFiles();
+    writeServiceFile();
+    await restartService();
+    log(`background service on (${serviceFile()})`);
+    vscode.window.showInformationMessage('Tetherline will keep running when VS Code is closed. While VS Code is open it hosts the bridge as usual; when you close it, the background service takes over. New phones can then be approved from a phone you already approved.');
+  } catch (e) {
+    log(`background service: ${e.message}`);
+    vscode.window.showErrorMessage(`Tetherline: could not set up the background service: ${e.message}`);
+  }
+  render();
+}
+
+async function serviceOff() {
+  try {
+    if (process.platform === 'linux') {
+      try { await run('systemctl', ['--user', 'disable', '--now', 'tetherline.service']); } catch (e) { log(`systemctl: ${e.message}`); }
+      fs.rmSync(UNIT, { force: true });
+      try { await run('systemctl', ['--user', 'daemon-reload']); } catch { /* ignore */ }
+    } else if (process.platform === 'darwin') {
+      try { await run('launchctl', ['bootout', `gui/${process.getuid()}/${PLIST_LABEL}`]); } catch { /* not loaded */ }
+      fs.rmSync(PLIST, { force: true });
+    }
+    fs.rmSync(SERVICE_DIR, { recursive: true, force: true });
+    log('background service off');
+    vscode.window.showInformationMessage('Tetherline no longer runs in the background. This computer is reachable while VS Code is open.');
+  } catch (e) { vscode.window.showErrorMessage(`Tetherline: ${e.message}`); }
+  render();
+}
+
+/** After an extension update (or a settings change), the service runs the new bridge with the new settings. */
+function refreshService() {
+  if (!serviceInstalled()) return;
+  let have = null;
+  try { have = JSON.parse(fs.readFileSync(path.join(SERVICE_DIR, 'package.json'), 'utf8')).version; } catch { /* missing */ }
+  const before = fs.readFileSync(serviceFile(), 'utf8');
+  const mine = require('./package.json').version;
+  if (have !== mine) copyServiceFiles();
+  writeServiceFile();
+  if (have !== mine || fs.readFileSync(serviceFile(), 'utf8') !== before) {
+    log(`background service updated to ${mine}`);
+    restartService().catch(e => log(`background service restart: ${e.message}`));
+  }
+}
+
 // =================================================================== panel
 async function openPanel() {
   if (panel) { panel.reveal(); return; }
@@ -650,7 +806,7 @@ vscode.postMessage({type:'newCode'});
 </script></body></html>`;
 }
 
-module.exports = { activate, deactivate };
+module.exports = { activate, deactivate, _test: { serviceFileText } };
 
 
 // =================================================================== update notice

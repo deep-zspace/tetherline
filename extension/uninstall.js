@@ -24,3 +24,16 @@ for (const r of roots) for (const prod of products) {
   next = next.replace(/,(\s*})\s*$/, '$1');   // drop a trailing comma left behind
   try { fs.writeFileSync(file + '.tetherline.bak', text); fs.writeFileSync(file, next); } catch { /* ignore */ }
 }
+
+// The background service (Keep running when VS Code is closed) goes too: it runs a copy of this extension.
+const { execFileSync } = require('child_process');
+const home = process.env.TETHERLINE_HOME || path.join(os.homedir(), '.tetherline');
+const quiet = (cmd, args) => { try { execFileSync(cmd, args, { stdio: 'ignore', timeout: 15000 }); } catch { /* not installed or not running */ } };
+if (process.platform === 'linux') {
+  const unit = path.join(os.homedir(), '.config', 'systemd', 'user', 'tetherline.service');
+  if (fs.existsSync(unit)) { quiet('systemctl', ['--user', 'disable', '--now', 'tetherline.service']); try { fs.rmSync(unit, { force: true }); } catch { /* ignore */ } quiet('systemctl', ['--user', 'daemon-reload']); }
+} else if (process.platform === 'darwin') {
+  const plist = path.join(os.homedir(), 'Library', 'LaunchAgents', 'dev.tetherline.bridge.plist');
+  if (fs.existsSync(plist)) { quiet('launchctl', ['bootout', `gui/${process.getuid()}/dev.tetherline.bridge`]); try { fs.rmSync(plist, { force: true }); } catch { /* ignore */ } }
+}
+try { fs.rmSync(path.join(home, 'service'), { recursive: true, force: true }); } catch { /* ignore */ }

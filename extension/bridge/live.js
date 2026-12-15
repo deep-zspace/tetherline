@@ -79,6 +79,7 @@ class WindowConn {
   constructor(sock, hello) {
     this.kind = 'window'; this.id = 'w' + (++seq); this.sock = sock;
     this.folders = (hello.folders || []).map(String); this.label = hello.label || 'VS Code';
+    this.canHost = hello.canHost === true;   // this window would rather host the bridge itself (see service.js)
     this.waiters = new Map();
   }
   call(op, extra = {}) {

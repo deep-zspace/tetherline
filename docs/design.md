@@ -16,12 +16,25 @@ The vocabulary comes from the developer's world: terminals, diffs, logs and appr
 
 | Role | Dark | Light |
 |---|---|---|
-| Background (forest night) | `#0b120f` | `#f7faf8` |
-| Surface / raised | `#121c18` / `#1a2620` | `#ffffff` / `#eaf1ed` |
-| Ink / secondary / muted | `#e9f3ee` / `#c4d5cc` / `#87a195` | `#0e1a14` / `#2f4339` / `#5d7468` |
-| Accent (gold, act now) | `#f9bb1f` on `#1d1503` | `#f2ae0b` on `#1d1503` |
-| Added / removed | `#5fd08a` on `#14301f` / `#f08a7e` on `#3a1a18` | `#1f7a43` on `#e3f4e8` / `#b3402f` on `#fbe7e3` |
-| Plan / info | `#8bb4e6` | `#2f5d90` |
+| Background (graphite) | `#141519` | `#f5f6f9` |
+| Surface / raised / sunken | `#1c1d23` / `#25262e` / `#101115` | `#ffffff` / `#eceef3` / `#eef0f4` |
+| Ink / secondary / muted | `#eceef4` / `#c5c8d3` / `#8d91a0` | `#14161c` / `#3a3f4c` / `#697083` |
+| Accent (gold: you need to act) | `#f9bb1f` on `#1d1503` | `#f2ae0b` on `#1d1503` |
+| Added / removed | `#4ade80` on `#12291d` / `#fb7185` on `#33161c` | `#15803d` on `#e2f6e9` / `#be123c` on `#fde7ec` |
+
+**Hues.** Every kind of thing has one colour, used for its timeline node, card, menu icon and graph node:
+
+| Hue | Dark | Light | Means |
+|---|---|---|---|
+| Gold | `#f9bb1f` | `#d99a00` | Act now, skills |
+| Violet | `#a78bfa` | `#7c3aed` | Agents, thinking, questions |
+| Sky | `#38bdf8` | `#0284c7` | Reading, searching |
+| Green | `#4ade80` | `#16a34a` | Edits, added, done |
+| Coral | `#fb7185` | `#e11d48` | Failed, removed, destructive |
+| Orange | `#fb923c` | `#ea580c` | Shell commands, terminal sessions |
+| Teal | `#2dd4bf` | `#0d9488` | Web, phone |
+| Pink | `#f472b6` | `#db2777` | MCP, plugins, slash commands |
+| Blue | `#60a5fa` | `#2563eb` | Plans, info, VS Code sessions |
 
 **Type:**
 - **Instrument Sans** (variable, OFL) for the interface and prose.
@@ -42,6 +55,7 @@ The vocabulary comes from the developer's world: terminals, diffs, logs and appr
 
 | Component | Shape |
 |---|---|
+| Agent map | A left-to-right graph: the session at the root, then workflows, agents and subagents, with background tasks off the root. Nodes are cards tinted by kind and state; running edges are animated gold, failed ones coral. Pan, pinch or wheel to zoom; tap a node to open it. A list view is one tap away |
 | Timeline row | Status node (running / done / failed), tool icon, tool name, plain-language summary, right-aligned meta (`+12 −3`, exit code, duration); chevron to expand |
 | Bash | Title is its description; body is IN (command) / OUT (output, folded after 12 lines) |
 | Read | Path with line range; body is a highlighted snippet with line numbers |
@@ -55,4 +69,4 @@ The vocabulary comes from the developer's world: terminals, diffs, logs and appr
 | Approval card | What, where, and the exact change (command / diff / plan), then numbered choices as in VS Code, plus "Tell Claude what to do instead" |
 | Composer | Attachments row; mode, model and command chips; mic; send and stop |
 | Home | Computers; sessions needing you first; running; recent with clean titles |
-| Agent map | Tree since the last compaction, "Show earlier agents" |
+| Agent map (list view) | Tree since the last compaction, "Show earlier agents" |

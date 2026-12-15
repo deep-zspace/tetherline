@@ -17,7 +17,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { Room, routeHttp, loadConfig, parseToken, tokenFromProtocols, isAccountId, Limiter, Budget, json, httpError, MAX_SOCKETS_PER_DEVICE } from './core.mjs';
 
 /** Room methods the Worker may call over RPC (everything else on the object stays private). */
-const ROOM_OPS = ['account', 'setAccount', 'newLoginCode', 'redeemLoginCode', 'addDevice', 'authenticate', 'devices', 'removeDevice'];
+const ROOM_OPS = ['account', 'setAccount', 'newLoginCode', 'redeemLoginCode', 'addDevice', 'authenticate', 'devices', 'removeDevice', 'pushKey', 'setPush', 'clearPush'];
 const OPEN = 1;
 const SILENT_MS = 75000;        // no frame and no auto-answered ping for this long: the socket is dead
 const REAP_EVERY_MS = 60000;    // alarm period while any socket is open

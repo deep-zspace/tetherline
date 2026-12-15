@@ -32,7 +32,7 @@ Live sync is always on. The extension re-applies the setting if something remove
 
 ## The bridge
 
-`extension/bridge/server.js` runs inside VS Code. One window hosts it, and other windows connect to it over the socket. It also runs standalone with `standalone.js`. It tracks three kinds of sessions:
+`extension/bridge/server.js` runs inside VS Code. One window hosts it, and other windows connect to it over the socket. It also runs standalone with `standalone.js`, or as a background service with `service.js`. It tracks three kinds of sessions:
 
 | Kind | Source |
 |---|---|
@@ -47,6 +47,14 @@ The phone keeps **one WebSocket per computer** (`/api/ws`):
 - **Subscriptions:** clients subscribe to sessions with `watch`.
 - **Streaming:** text deltas are batched every 50 ms and always flushed before the finished message.
 - **Fallback:** authenticated SSE over `fetch`.
+
+**Background service (optional).** **Keep running when VS Code is closed** installs a user service (systemd `~/.config/systemd/user/tetherline.service`, or launchd `~/Library/LaunchAgents/dev.tetherline.bridge.plist`). It runs a private copy of the bridge from `~/.tetherline/service` with VS Code's runtime (`ELECTRON_RUN_AS_NODE=1`). The copy is refreshed when the extension updates. Only one process can host the bridge:
+
+- The service hosts whenever the port is free.
+- A VS Code window that finds the service hosting connects over the socket with `canHost: true`. Once no phone-started turn is running and nothing waits for an answer, the service stops and the window starts its own bridge.
+- When the last window closes, the service hosts again within a few seconds.
+
+Keys, paired phones and the relay sign-in live in `~/.tetherline`, so phones see the same computer either way. With VS Code closed, new phones are approved from a phone you already approved (see relay-protocol.md §3).
 
 Images are stored once in an in-memory LRU (`media.js`) and sent to the phone as references. Agents (subagents, background shells and workflows) come from the CLI's `task_*` events and from `<session>/subagents/*.jsonl` (`agents.js`).
 

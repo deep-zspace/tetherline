@@ -30,17 +30,19 @@ Your phone and the Claude tab in VS Code drive **the same session at the same ti
   - Model, effort, ultracode, thinking, fast mode and output style.
   - Permission modes: Manual, Accept edits, Plan, Auto and Don't ask.
   - Slash commands, MCP servers, context usage, Stop, and sending a task to the background.
-- **See every agent.** A live agent map shows the orchestrator, workflows, agents and subagents as a tree. Tap any one to read its conversation.
+- **See every agent.** A live agent map draws the orchestrator, workflows, agents, subagents and background tasks as a graph you can pan and zoom. Tap any one to read its conversation.
 - **Undo and inspect.** Rewind Claude's file edits to any of your messages, see every changed file with its diffs, ask a side question without interrupting, and check usage and plan limits, permission rules, hooks, skills and memory.
 - **Organized.** VS Code, terminal and Claude app sessions are kept apart, searchable and pinnable. On a tablet or desktop the list sits beside the conversation. A task for an offline computer waits and starts when it's back.
 - **All your computers in one app.** Start or reopen sessions on any of them; each opens as a real Claude tab in VS Code.
+- **Always reachable (optional).** Turn on **Keep running when VS Code is closed** and a small background service takes over while VS Code is closed, so you can start a session from your phone any time the computer is on. A new phone can be approved from a phone you already approved.
+- **Notifications** when Claude needs you, in the Android app and, with Web Push, in the web app even when it's closed.
 - **Your phone's input:** voice, camera and photos.
 
 ## Quick start (2 minutes)
 
 1. **On each computer:** install the VS Code extension from the [latest release](https://github.com/deep-zspace/tetherline/releases/latest):
    ```bash
-   code --install-extension tetherline-0.8.0.vsix
+   code --install-extension tetherline-0.9.0.vsix
    ```
    Reload VS Code. A **Remote** item appears in the status bar.
 2. **Sign in:** click **Remote** → **Sign In with GitHub (Use Anywhere)**.
@@ -67,7 +69,9 @@ That's it: no Tailscale, no port forwarding, no IP addresses. Prefer to keep eve
 
 **Does it work with Claude Code in the terminal?** VS Code sessions are fully live-synced. Terminal sessions can be mirrored with hooks (**Remote → Mirror terminal sessions**).
 
-**iPhone?** The web app works in Safari and can be added to the home screen. A native iOS app is on the roadmap.
+**iPhone?** The web app works in Safari and can be added to the home screen, where it can also get notifications (iOS 16.4 or later). A native iOS app is on the roadmap.
+
+**Can I start a session when VS Code is closed?** Yes, if you turn on **Remote** → **Keep running when VS Code is closed**. It installs a user service (systemd or launchd) that runs the same bridge with VS Code's own runtime. On Linux it stops when you log out unless you enable lingering (`loginctl enable-linger`).
 
 ## Install
 
@@ -78,7 +82,7 @@ There are three parts: the **VS Code extension** on each computer, and on the ph
 Download `tetherline-<version>.vsix` from the [latest release](https://github.com/deep-zspace/tetherline/releases/latest), then:
 
 ```bash
-code --install-extension tetherline-0.8.0.vsix
+code --install-extension tetherline-0.9.0.vsix
 ```
 
 Reload VS Code. Tetherline starts its bridge, turns on live sync for every Claude tab, and adds a **Remote** item to the status bar. Tabs that were already open switch over after their current reply.

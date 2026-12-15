@@ -207,6 +207,7 @@ There is no test or debug mode that relaxes any check. A deployed relay always b
   - the creation and last-seen times;
   - `sha256` of its token secret.
 - Unredeemed sign-in codes, as hashes, until they expire.
+- If a phone turned on closed-app notifications: its Web Push endpoint, and the account's VAPID key pair (made by the relay, used only to sign empty pushes).
 
 **Seen in passing but never stored:** which devices are online, the sizes and timing of encrypted frames, and IP addresses (kept in memory for rate limits only).
 

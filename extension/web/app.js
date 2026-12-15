@@ -97,8 +97,10 @@ const ICON_PATHS = {
   key: '<path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z" /> <circle cx="16.5" cy="7.5" r=".5" fill="currentColor" />',
   github: '<path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/>',
 };
+// Colour for each menu icon, so lists read at a glance.
+const ICON_HUE = { agents: 'violet', bot: 'violet', tree: 'violet', fileDiff: 'green', filePlus: 'green', gauge: 'gold', brain: 'violet', plan: 'blue', history: 'orange', external: 'sky', sparkle: 'gold', hand: 'orange', message: 'teal', compact: 'blue', edit: 'sky', plug: 'pink', slash: 'pink', shield: 'green', zap: 'orange', file: 'sky', info: 'blue', stop: 'coral', power: 'coral', toBg: 'orange', camera: 'pink', image: 'violet', computer: 'blue', terminal: 'orange', phone: 'teal', globe: 'teal', key: 'gold', bell: 'gold', theme: 'violet', link: 'sky', trash: 'coral', logout: 'coral', github: 'fg', search: 'sky', copy: 'dim', plus: 'gold', x: 'coral', check: 'green', ultra: 'pink', fastForward: 'orange', eye: 'teal', away: 'violet' };
 function icon(name, cls) {
-  return `<svg class="ico ${cls || ''}" viewBox="0 0 24 24" aria-hidden="true">${ICON_PATHS[name] || ICON_PATHS.info}</svg>`;
+  return `<svg class="ico ${cls || ''}" data-i="${name}" viewBox="0 0 24 24" aria-hidden="true">${ICON_PATHS[name] || ICON_PATHS.info}</svg>`;
 }
 
 // ================================================================== storage
@@ -194,11 +196,11 @@ const S = {
 
 const MODES = {   // same names and meanings as the VS Code panel
   default: { label: 'Manual', icon: 'hand', desc: 'Asks before edits and most commands' },
-  acceptEdits: { label: 'Accept edits', icon: 'edit', desc: 'Edits and deletes project files without asking' },
+  acceptEdits: { label: 'Accept edits', short: 'Edits', icon: 'edit', desc: 'Edits and deletes project files without asking' },
   plan: { label: 'Plan', icon: 'plan', desc: 'Explores and presents a plan before editing' },
   auto: { label: 'Auto', icon: 'zap', desc: 'Runs what it judges lower-risk, blocks the rest, rarely asks' },
   dontAsk: { label: "Don't ask", icon: 'ban', desc: 'Denies actions that need approval' },
-  bypassPermissions: { label: 'Bypass permissions', icon: 'alert', desc: 'Runs even dangerous commands without asking' },
+  bypassPermissions: { label: 'Bypass permissions', short: 'Bypass', icon: 'alert', desc: 'Runs even dangerous commands without asking' },
 };
 const EFFORT_LABEL = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -1013,6 +1015,7 @@ function connectHost(h) {
     queue: d => { if (mine(d)) { S.queueItems = d.items || []; renderComposerExtras(); } },
     'turn-end': d => { if (mine(d)) { clearDraft(); refreshControls(); } notifyFinished(h, d); },
     pending: d => alertPending(h, d),
+    'phone-request': d => notify('A new phone wants access', `${cleanName(d && d.name) || 'A phone'} asks to control ${h.name}. Compare the safety code before you allow it.`),
     toast: d => toast(HOSTS.length > 1 ? `${h.name}: ${d.text}` : d.text, d.level),
     redirect: d => { if (S.hostId === h.id && S.sid === d.from) openSession(h.id, d.to, true); },
     started: d => { if (S.awaiting && S.awaiting.hostId === h.id && S.awaiting.key === d.key) { S.awaiting = null; openSession(h.id, d.sessionId); } },
@@ -1110,6 +1113,7 @@ function renderHome() {
   const pend = allPending().filter(p => vis.has(p.hostId));
   $('#needs-sec').hidden = !pend.length;
   syncCards($('#needs'), pend, true);
+  renderPhoneRequests(states);
   renderRelayCards();
   renderOfflineCards(states);
   renderUpdateNote();
@@ -1201,6 +1205,41 @@ async function flushLater(h) {
 
 function visibleHosts() { const f = store.get('cr.hostFilter'); return f && hostById(f) ? HOSTS.filter(h => h.id === f) : HOSTS; }
 
+/**
+ * A new phone asked one of your computers for access. Any phone you already approved can answer, so a
+ * computer with VS Code closed (the background service) can still take new phones. Allow only if the
+ * new phone shows the same safety code: that is what proves nobody sits in the middle.
+ */
+function renderPhoneRequests(states) {
+  const box = $('#phone-reqs'); if (!box) return;
+  const want = [];
+  for (const { h, r } of states) for (const q of (r.state && r.state.phoneRequests) || []) if (q.expires > Date.now()) want.push({ h, q, key: h.id + ':' + q.phoneId + ':' + q.requestId });
+  const keys = new Set(want.map(w => w.key));
+  for (const el of [...box.children]) if (!keys.has(el.dataset.key)) el.remove();
+  const have = new Set([...box.children].map(el => el.dataset.key));
+  for (const { h, q, key } of want) {
+    if (have.has(key)) continue;
+    const c = document.createElement('div'); c.className = 'card phone-req'; c.dataset.cat = 'ask'; c.dataset.key = key;
+    c.innerHTML = `<div class="ch"><span class="ch-ico">${icon('phone')}</span><b>New phone wants access</b><span class="badge needs-you">Approve</span></div>
+      <p class="pr-sub"></p>
+      <div class="pr-code" aria-label="Safety code"></div>
+      <p class="pr-hint">Allow it only if the new phone shows exactly this code, and it's yours.</p>
+      <div class="actions two"><button class="btn soft">Deny</button><button class="btn primary">Allow</button></div>`;
+    c.querySelector('.pr-sub').textContent = `"${cleanName(q.name) || 'Phone'}" asks to control ${h.name} from anywhere.`;
+    c.querySelector('.pr-code').textContent = String(q.code || '').replace(/(.{4})(?=.)/g, '$1 ');
+    const [deny, allow] = c.querySelectorAll('.actions .btn');
+    const decide = async yes => {
+      c.querySelectorAll('button').forEach(b => { b.disabled = true; });
+      try { await hostApi(h, 'POST', '/api/relay/decide', { phoneId: q.phoneId, requestId: q.requestId, allow: yes }); toast(yes ? `"${cleanName(q.name)}" can now use ${h.name}` : 'Denied'); c.remove(); }
+      catch (e) { toast(e.message, 'error'); c.querySelectorAll('button').forEach(b => { b.disabled = false; }); }
+    };
+    deny.onclick = () => decide(false);
+    allow.onclick = () => confirmSheet({ title: 'Do the codes match?', body: `Allow "${cleanName(q.name)}" only if it shows ${c.querySelector('.pr-code').textContent}. It will be able to run Claude on ${h.name}.`, confirm: 'Codes match, allow' }).then(y => { if (y) decide(true); });
+    box.appendChild(c);
+  }
+  box.hidden = !box.children.length;
+}
+
 /** Home cards for relay computers that aren't usable yet: offline, waiting for approval (with the safety code), refused. */
 function renderRelayCards() {
   const box = $('#relay-cards'); box.innerHTML = '';
@@ -1247,8 +1286,8 @@ function relayCard(h, c) {
     const code = document.createElement('div'); code.className = 'safety'; code.setAttribute('aria-label', 'Safety code'); code.textContent = c.code || '…';
     card.insertBefore(code, sub);
     if (!c.code) sub.textContent = 'Getting the safety code…';
-    else if (c.confirmed) sub.textContent = `Confirmed. Now click Allow in VS Code on ${h.name}.`;
-    else sub.textContent = `VS Code on ${h.name} asks whether to allow this phone. Check that it shows this same code, then confirm here and click Allow there.${c.approvedWaiting ? ` ${h.name} already allowed this phone.` : ''}`;
+    else if (c.confirmed) sub.textContent = `Confirmed. Now click Allow in VS Code on ${h.name}, or on a phone you already approved.`;
+    else sub.textContent = `VS Code on ${h.name} (or a phone you already approved) asks whether to allow this phone. Check that it shows this same code, then confirm here and allow it there.${c.approvedWaiting ? ` ${h.name} already allowed this phone.` : ''}`;
     if (c.mismatch) { const w = document.createElement('p'); w.className = 'warnline'; w.textContent = `${h.name} reported a different code. Don't approve: someone may be in the middle.`; card.appendChild(w); }
     if (c.code && !c.mismatch && !c.confirmed) {
       // Pinning a new computer key needs this explicit tap: a code that only flashed by proves nothing.
@@ -1262,7 +1301,7 @@ function relayCard(h, c) {
     sub.textContent = 'Setting up an end-to-end encrypted link.';
   } else if (st === 'denied') {
     title.textContent = `${h.name} denied this phone`;
-    sub.textContent = 'If that was a mistake, ask again and click Allow in VS Code.';
+    sub.textContent = 'If that was a mistake, ask again and allow it in VS Code or on a phone you already approved.';
     again('Ask again');
   } else if (st === 'busy') {
     title.textContent = `${h.name} is busy`;
@@ -1309,6 +1348,7 @@ function rank(s) { return s.state === 'needs-you' ? 0 : s.state === 'waiting' ? 
 function sessionRow(s) {
   const el = document.createElement('div');
   el.className = 'row';
+  el.dataset.src = s.source || s.kind || 'other';
   el.innerHTML = `<div class="ic ${s.state || ''}"></div><div class="main"><b></b><small></small></div><div class="side"></div>`;
   // What the session is, at a glance: running / needs you / where it lives.
   const src = s.source || s.kind;
@@ -1438,14 +1478,14 @@ function renderSession() {
   const mode = s.permissionMode || c.permissionMode || 'default';
   const mi = MODES[mode] || { label: mode, icon: '' };
   $('#mode-icon').innerHTML = icon(mi.icon || 'hand');
-  $('#mode-label').textContent = mi.label;
+  $('#mode-label').innerHTML = mi.short ? `<span class="lg">${esc(mi.label)}</span><span class="sm">${esc(mi.short)}</span>` : esc(mi.label);
   const mb = $('#mode-btn');
   mb.classList.toggle('on', mode === 'acceptEdits' || mode === 'auto' || mode === 'bypassPermissions');
   mb.classList.toggle('plan', mode === 'plan');
   const model = s.model || c.model;
   const applied = s.applied || c.applied || {};
   const eff = applied.effort || c.effort || s.effort;
-  $('#model-label').textContent = model ? `${modelName(model)}${eff ? ' ' + (EFFORT_LABEL[eff] || eff) : ''}${applied.ultracodeRequested ? ' · Ultracode' : ''}` : 'Model';
+  $('#model-label').innerHTML = model ? `${esc(modelName(model))}<span class="eff">${eff ? ' ' + esc(EFFORT_LABEL[eff] || eff) : ''}${applied.ultracodeRequested ? ' · Ultracode' : ''}</span>` : 'Model';
   renderStrip(s);
   for (const id of ['#mode-btn', '#model-btn', '#cmd-btn']) $(id).disabled = terminal;
   updateSendButton();
@@ -1474,8 +1514,14 @@ function renderStrip(s) {
 function updateStatusText() {
   const el = $('#status-text'); if (!el || $('#statusline').hidden) return;
   const secs = S.turnStart ? Math.floor((Date.now() - S.turnStart) / 1000) : 0;
-  const verb = S.draft && S.draft.thinking && !S.draft.text ? 'Thinking' : S.draft && S.draft.text ? 'Writing' : 'Working';
-  el.textContent = `${verb}… ${secs ? (secs >= 60 ? Math.floor(secs / 60) + 'm ' : '') + (secs % 60) + 's' : ''}`;
+  // Say what Claude is doing right now: the running step, else thinking / writing.
+  const run = [...document.querySelectorAll('#feed .step.tool.run')].pop();
+  const doing = run ? (run.querySelector('.ta.plain') ? run.querySelector('.ta').textContent : `${run.querySelector('.tn').textContent} ${run.querySelector('.ta').textContent}`.trim()) : null;
+  const verb = doing || (S.draft && S.draft.thinking && !S.draft.text ? 'Thinking' : S.draft && S.draft.text ? 'Writing' : 'Working');
+  const t = secs ? (secs >= 60 ? Math.floor(secs / 60) + 'm ' : '') + (secs % 60) + 's' : '';
+  el.innerHTML = `<span class="st-doing"></span><span class="st-time">${t}</span>`;
+  el.querySelector('.st-doing').textContent = doing ? verb : verb + '…';
+  const sl = $('#statusline'); if (sl) sl.dataset.cat = run ? run.dataset.cat || '' : (S.draft && S.draft.thinking && !S.draft.text ? 'think' : '');
 }
 setInterval(updateStatusText, 1000);
 setInterval(() => { if (S.view === 'session') renderStrip(sessionInfo(S.hostId, S.sid) || {}); }, 30000);
@@ -1586,6 +1632,7 @@ function eventRow(b) {
   const el = stepEl('evt evt-' + b.kind + (b.kind === 'task' ? (b.status === 'failed' ? ' err' : ' ok') : ''), ico, expandable);
   const label = b.kind === 'peer' ? `Message from ${b.name ? '@' + b.name : agentLabel(b.from)}` : b.kind === 'task' ? b.text : b.kind === 'compact' ? 'Conversation compacted' : b.text;
   el.querySelector('.tn').textContent = label;
+  el.dataset.cat = { peer: 'agent', task: 'agent', compact: 'plan', stdout: 'shell', stderr: 'err', doc: 'read' }[b.kind] || 'other';
   if (b.kind === 'peer' && !b.name) el.dataset.from = b.from;
   const body = el.querySelector('.tb');
   if (expandable) { body.innerHTML = `<div class="md ${b.kind === 'compact' ? 'small' : ''}">${md(b.text)}</div>`; if (b.kind === 'peer') el.open = true; }
@@ -1625,7 +1672,7 @@ function renderBlock(e, b) {
   }
   if (b.t === 'text') { const el = document.createElement('div'); el.className = 'm md'; el.innerHTML = md(b.text); return el; }
   if (b.t === 'thinking') {
-    const el = stepEl('think', 'brain', !!b.text);
+    const el = stepEl('think', 'brain', !!b.text); el.dataset.cat = 'think';
     el.querySelector('.tn').textContent = b.redacted ? 'Thought (hidden by the model)' : b.ms ? `Thought for ${Math.max(1, Math.round(b.ms / 1000))}s` : 'Thought';
     if (b.text) el.querySelector('.tb').innerHTML = `<div class="md small">${md(b.text)}</div>`;
     else el.querySelector('.tb').remove();
@@ -1716,7 +1763,7 @@ function prettyTool(n) {
 
 function agentCard(b) {
   const i = b.input || {};
-  const el = stepEl('agent-card tappable', 'bot', false);
+  const el = stepEl('agent-card tappable', 'bot', false); el.dataset.cat = 'agent';
   el.dataset.tool = b.id; el.dataset.agent = b.id;
   el.querySelector('.tn').textContent = i.description || 'Agent';
   el.querySelector('.ta').textContent = [i.subagent_type || 'agent', i.model ? modelName(i.model) : null, i.run_in_background ? 'background' : null].filter(Boolean).join(' · ');
@@ -1784,11 +1831,19 @@ function openAgentMap(refresh) {
   const list = S.agents || [];
   const agents = list.filter(isAgentTask);
   const tasks = list.filter(a => !isAgentTask(a) && !isWorkflowTask(a));
-  const working = agents.filter(a => a.status === 'running').length;
+  const n = st => agents.filter(a => st(a.status)).length;
+  const working = n(x => x === 'running'), done = n(x => x === 'completed'), failed = n(x => x === 'failed' || x === 'killed');
+  const view = store.get('cr.mapView') || 'graph';
   S.agentSheet = 'map';
   openSheet(b => {
-    const sub = [`${agents.length} agent${agents.length === 1 ? '' : 's'}`, working ? `${working} working` : null, S.agentsAll ? 'whole session' : 'since the last compaction'].filter(Boolean).join(' · ');
-    b.innerHTML = `<h2>Agent map</h2><p class="sub">${sub}</p>${agentMapHtml(list, s)}`;
+    b.closest('.sheet-card').classList.add('tall');
+    b.innerHTML = `<div class="am-head"><div><h2>Agent map</h2><p class="sub">${S.agentsAll ? 'Whole session' : 'Since the last compaction'}</p></div><div class="seg am-view"><button data-v="graph" class="${view === 'graph' ? 'sel' : ''}">Graph</button><button data-v="list" class="${view === 'list' ? 'sel' : ''}">List</button></div></div>
+      <div class="am-stats"><span class="stat" style="--hue:var(--c-violet)"><b>${agents.length}</b> agents</span>${working ? `<span class="stat" style="--hue:var(--c-gold)"><i></i><b>${working}</b> working</span>` : ''}<span class="stat" style="--hue:var(--c-green)"><b>${done}</b> done</span>${failed ? `<span class="stat" style="--hue:var(--c-coral)"><b>${failed}</b> failed</span>` : ''}${tasks.length ? `<span class="stat" style="--hue:var(--c-orange)"><b>${tasks.length}</b> in background</span>` : ''}</div>
+      <div id="am-body"></div>`;
+    b.querySelectorAll('.am-view button').forEach(x => { x.onclick = () => { store.set('cr.mapView', x.dataset.v); openAgentMap(true); }; });
+    const body = b.querySelector('#am-body');
+    if (view === 'graph') body.appendChild(agentGraphEl(list, s));
+    else body.innerHTML = agentMapHtml(list, s);
     if (S.agentsEarlier && !S.agentsAll) {
       const more = document.createElement('button'); more.className = 'btn soft wide'; more.style.marginTop = '12px';
       more.textContent = `Show ${S.agentsEarlier} earlier agent${S.agentsEarlier === 1 ? '' : 's'}`;
@@ -1800,14 +1855,13 @@ function openAgentMap(refresh) {
       less.onclick = () => { S.agentsAll = false; loadAgents(false); };
       b.appendChild(less);
     }
-    if (tasks.length) {
+    if (tasks.length && view === 'list') {
       const h = document.createElement('h4'); h.textContent = 'Running in the background'; b.appendChild(h);
       const tb = document.createElement('div'); tb.className = 'opt-list'; b.appendChild(tb);
       for (const t of tasks) {
-        const r = document.createElement('div'); r.className = 'opt-row';
-        r.innerHTML = `<span class="sdot ${statusDot(t.status)}"></span><div class="main"><b></b><small></small></div>`;
+        const r = document.createElement('div'); r.className = 'opt-row'; r.style.setProperty('--hue', 'var(--c-orange)');
+        r.innerHTML = `<span class="ico">${icon('terminal')}</span><div class="main"><b></b><small></small></div><span class="go">${icon('chevron')}</span>`;
         r.querySelector('b').textContent = t.description; r.querySelector('small').textContent = [TASK_TYPES[t.taskType] || t.taskType || 'task', statusLabel(t), t.usage ? fmtDur(t.usage.duration_ms) : null].filter(Boolean).join(' · ');
-        r.insertAdjacentHTML('beforeend', `<span class="go">${icon('chevron')}</span>`);
         r.onclick = () => showTaskOutput(t);
         tb.appendChild(r);
       }
@@ -1875,12 +1929,14 @@ function pendingCard(p, withWhere) {
   const answer = body => resolve(p.hostId, p.id, body, card);
 
   if (p.kind === 'waiting') {
-    card.innerHTML = `<div class="ch"><b>Your turn</b><span class="badge waiting">Waiting</span></div>${whereHtml}<div class="md"></div><div class="actions"><button class="btn primary">Reply</button></div>`;
+    card.dataset.cat = 'turn';
+    card.innerHTML = `<div class="ch"><span class="ch-ico">${icon('reply')}</span><b>Your turn</b><span class="badge waiting">Waiting</span></div>${whereHtml}<div class="md"></div><div class="actions"><button class="btn primary">Reply</button></div>`;
     card.querySelector('.md').innerHTML = p.message ? md(p.message.length > 500 ? p.message.slice(0, 500) + '…' : p.message) : '';
     card.querySelector('.btn').onclick = () => openSession(p.hostId, p.sessionId);
   } else if (p.kind === 'permission') {
     const plan = p.tool === 'ExitPlanMode';
-    card.innerHTML = `<div class="ch"><b>${plan ? 'Accept this plan?' : 'Allow ' + esc(prettyTool(p.tool)) + '?'}</b><span class="badge needs-you">${plan ? 'Plan' : 'Permission'}</span></div>${whereHtml}<div class="detail"></div><div class="choices"></div><div class="instead"><input placeholder="Tell Claude what to do instead"><button class="iconbtn sendi" aria-label="Send">${icon('send')}</button></div>`;
+    card.dataset.cat = plan ? 'plan' : toolCat(p.tool);
+    card.innerHTML = `<div class="ch"><span class="ch-ico">${icon(plan ? 'plan' : toolIcon(p.tool))}</span><b>${plan ? 'Accept this plan?' : 'Allow ' + esc(prettyTool(p.tool)) + '?'}</b><span class="badge needs-you">${plan ? 'Plan' : 'Permission'}</span></div>${whereHtml}<div class="detail"></div><div class="choices"></div><div class="instead"><input placeholder="Tell Claude what to do instead"><button class="iconbtn sendi" aria-label="Send">${icon('send')}</button></div>`;
     const detail = card.querySelector('.detail');
     const why = p.input && (p.input.description || (p.tool === 'Edit' || p.tool === 'Write' || p.tool === 'MultiEdit' ? short(p.input.file_path || '') : ''));
     if (why && !plan) { const d = document.createElement('div'); d.className = 'pdesc'; d.textContent = why; detail.appendChild(d); }
@@ -1913,7 +1969,8 @@ function pendingCard(p, withWhere) {
   } else if (p.kind === 'question') {
     const qs = (p.input && p.input.questions) || [];
     const ans = S.answers[p.id] = S.answers[p.id] || {};
-    card.innerHTML = `<div class="ch"><b>Claude has ${qs.length > 1 ? 'questions' : 'a question'}</b><span class="badge needs-you">Question</span></div>${whereHtml}<div class="qs"></div><div class="actions two"><button class="btn soft">Skip</button><button class="btn primary">Submit</button></div>`;
+    card.dataset.cat = 'ask';
+    card.innerHTML = `<div class="ch"><span class="ch-ico">${icon('message')}</span><b>Claude has ${qs.length > 1 ? 'questions' : 'a question'}</b><span class="badge needs-you">Question</span></div>${whereHtml}<div class="qs"></div><div class="actions two"><button class="btn soft">Skip</button><button class="btn primary">Submit</button></div>`;
     const box = card.querySelector('.qs');
     qs.forEach((q, qi) => {
       const el = document.createElement('div'); el.className = 'q';
@@ -2077,7 +2134,14 @@ function confirmSheet({ title, body, confirm, warn }) {
     S.onSheetClose = () => finish(false);
   });
 }
-function openSheet(build) { const body = $('#sheet-body'); body.innerHTML = ''; build(body); $('#sheet').hidden = false; }
+function openSheet(build) { const body = $('#sheet-body'); body.innerHTML = ''; const card = body.closest('.sheet-card'); if (card) card.classList.remove('tall'); build(body); $('#sheet').hidden = false; }
+/** Give every icon row in a sheet its category colour, however the sheet was built (sync or async). */
+function tintRows(root) {
+  for (const svg of root.querySelectorAll('.opt-row .ico > svg[data-i]')) {
+    const row = svg.closest('.opt-row'); const h = ICON_HUE[svg.dataset.i];
+    if (h && !row.style.getPropertyValue('--hue')) row.style.setProperty('--hue', `var(--c-${h})`);
+  }
+}
 function closeSheet() { $('#sheet').hidden = true; S.agentSheet = null; const f = S.onSheetClose; S.onSheetClose = null; if (f) f(); }
 
 /**
@@ -2214,6 +2278,7 @@ function sheetList(b, title, sub) {
     const row = document.createElement('div'); row.className = 'opt-row ' + cls;
     row.innerHTML = `<span class="ico"></span><div class="main"><b></b><small></small></div>`;
     row.querySelector('.ico').innerHTML = ICON_PATHS[ico] ? icon(ico) : ''; if (!ICON_PATHS[ico]) row.querySelector('.ico').textContent = ico;
+    if (ICON_HUE[ico]) row.style.setProperty('--hue', `var(--c-${ICON_HUE[ico]})`);
     row.querySelector('b').textContent = label; row.querySelector('small').textContent = small || '';
     if (fn) row.onclick = fn;
     list.appendChild(row);
@@ -2310,6 +2375,7 @@ async function openSettings() {
     });
     const notifyOn = store.get('cr.notifyDone') !== '0';
     item(notifyOn ? 'bell' : 'bellOff', 'Notify when Claude finishes', notifyOn ? 'On' : 'Off', () => { store.set('cr.notifyDone', notifyOn ? '0' : '1'); openSettings(); });
+    pushSettingRow(item);
 
     renderAccountSection(b);
 
@@ -2654,6 +2720,7 @@ function init() {
   WIDE.addEventListener && WIDE.addEventListener('change', applyWide);
   S.srcTab = store.get('cr.srcTab') || 'all';
   setTimeout(checkUpdates, 3000);
+  setTimeout(refreshPush, 5000);
   $('#home-q').addEventListener('input', () => renderHome());
   $('#new-btn').onclick = () => { if (!HOSTS.length) { S.addMode = hasAny(); return show('setup'); } openNewSheet(); };
   $('#back').onclick = () => show('home');
@@ -2730,4 +2797,5 @@ async function boot() {
   for (const h of HOSTS) if (!(RT.get(h.id) || {}).es) connectHost(h);
   show('home');
 }
+new MutationObserver(() => tintRows($('#sheet-body'))).observe($('#sheet-body'), { childList: true, subtree: true });
 init();

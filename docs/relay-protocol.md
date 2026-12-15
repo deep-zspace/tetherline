@@ -70,6 +70,7 @@ Connect with `new WebSocket(relay.replace(/^http/, 'ws') + '/ws', ['tetherline-r
 | relay → device | `{t:'pong'}` |
 | device → relay | `{t:'msg', to, data}`, to another device of the same account |
 | device → relay | `{t:'ping'}`, every 25 s |
+| computer → relay | `{t:'push'}`: wake this account's offline phones (Web Push, see below). Ignored from phones |
 
 Both relays close sockets that have been silent (no frame and no ping) for 75 s, so presence stays true after a device drops off the network without closing its socket.
 
@@ -84,6 +85,18 @@ Both relays close sockets that have been silent (no frame and no ping) for 75 s,
 A handshake rejected with 401 means the token is invalid: treat it as signed out.
 
 The web app keeps one relay connection per browser: tabs share the phone's device id and key, so only the tab holding the `tetherline-relay` Web Lock connects, and the others say Tetherline is open in another tab.
+
+### Web Push (waking offline phones)
+
+Pushes carry **no payload**. The phone's service worker shows a generic "Claude needs you", and the app fetches the details end-to-end encrypted once opened. So the relay never holds the phone's push encryption keys, and the push service learns only that something happened.
+
+| Request (phone, `Authorization: Bearer <token>`) | |
+|---|---|
+| `GET /api/push/key` | `{key}`: this account's VAPID public key (base64url, uncompressed P-256). Made on first use and kept in the account's storage |
+| `POST /api/push {endpoint}` | Store this phone's push endpoint. Only `https` endpoints of known push services (FCM, Mozilla, Apple, Windows) are accepted, so the relay can't be pointed at other hosts |
+| `DELETE /api/push` | Forget it (also forgotten when the device is removed) |
+
+On `{t:'push'}` from a computer, the relay sends an empty `POST` with `TTL: 3600`, `Urgency: high` and a VAPID `Authorization` (RFC 8292, ES256) to every subscribed phone that has no open socket, at most once per phone per 15 s. A `404` or `410` drops the subscription. The bridge sends `push` when something starts waiting for an answer (a permission, a question, a new phone to approve), at most once per 15 s.
 
 ## 2. Device ↔ device: inside `data`
 
@@ -152,6 +165,8 @@ Rules:
 - If the relay signs the computer out (4001 or a 401), the computer drops its token only. Its key and approved phones stay until the user signs in again (same account and relay: kept; otherwise dropped) or signs out in VS Code.
 
 Revoking a phone in VS Code removes it from `trusted` and ends its session immediately.
+
+**Approving from another phone.** A pending request is also listed (name, safety code, request id) in the state that the computer sends to its trusted clients: phones already approved over the relay or paired on the LAN. One of them can answer with `POST /api/relay/decide {phoneId, requestId, allow}` after the user compares the code with the new phone. It goes through the same `approve(phoneId, requestId)` / `deny(...)` calls, with the same rules. A waiting phone isn't a client yet, so it can't answer its own request. This is what lets a computer with VS Code closed (the background service) take new phones.
 
 ## 4. Codes
 

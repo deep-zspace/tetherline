@@ -2,7 +2,7 @@
   "name": "tetherline",
   "displayName": "Tetherline",
   "description": "Remote control for Claude Code from your phone, on Amazon Bedrock, Google Vertex AI or the Anthropic API. Live-synced with the Claude Code VS Code panel: approvals with diffs, plans, agent map, model and mode. Self-hosted, end-to-end encrypted. Not affiliated with Anthropic.",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "publisher": "tetherline",
   "author": {
     "name": "Deep Kotadiya",
@@ -20,7 +20,7 @@
   "qna": "https://github.com/deep-zspace/tetherline/discussions",
   "icon": "media/icon.png",
   "galleryBanner": {
-    "color": "#0b120f",
+    "color": "#141519",
     "theme": "dark"
   },
   "engines": {
@@ -108,6 +108,14 @@
       {
         "command": "tetherline.relayPhones",
         "title": "Tetherline: Approved Phones (Relay)\u2026"
+      },
+      {
+        "command": "tetherline.serviceOn",
+        "title": "Tetherline: Keep Running When VS Code Is Closed"
+      },
+      {
+        "command": "tetherline.serviceOff",
+        "title": "Tetherline: Stop Running in the Background"
       }
     ],
     "keybindings": [

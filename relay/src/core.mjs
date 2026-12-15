@@ -10,7 +10,7 @@
 // code runs in Node (src/node.mjs, self-hosting) and in Cloudflare Workers / Durable Objects
 // (src/worker.mjs). No Node built-ins here.
 
-export const VERSION = '0.6.0';
+export const VERSION = '0.9.0';
 export const MAX_DEVICES = 50;
 export const MAX_FRAME = 24 * 1024 * 1024;
 /** Live sockets one device may hold at once (reconnect overlaps; the web app keeps one tab connected). */
@@ -243,11 +243,89 @@ export class Budget {
  *   {sockets(deviceId?) -> [{ws, deviceId}] (open ones only), send(ws, text), close(ws, code)}
  * Nothing here can reach another account: every lookup goes through this account's store/net.
  */
+// ------------------------------------------------------------------ Web Push (wake offline phones)
+// Pushes carry no payload at all: the phone shows a generic "Claude needs you" and opens the app,
+// which fetches the details end-to-end encrypted as usual. So the relay never needs the phone's
+// push encryption keys, and a push service learns nothing but "something happened".
+// Each account has its own VAPID key pair, made on first use and kept in that account's storage.
+/** Push services the relay will call. Anything else is refused, so the relay can't be aimed at other hosts. */
+const PUSH_HOSTS = [/^fcm\.googleapis\.com$/, /^updates\.push\.services\.mozilla\.com$/, /^(.+\.)?push\.apple\.com$/, /^(.+\.)?notify\.windows\.com$/];
+export const PUSH_GAP_MS = 15000;     // at most one push per phone per 15 s
+export const PUSH_SUBJECT = 'https://github.com/deep-zspace/tetherline';
+
+export function pushEndpointOk(endpoint) {
+  if (typeof endpoint !== 'string' || endpoint.length > 1024) return false;
+  let u; try { u = new URL(endpoint); } catch { return false; }
+  return u.protocol === 'https:' && !u.username && !u.password && (!u.port || u.port === '443') && PUSH_HOSTS.some(re => re.test(u.hostname));
+}
+
+/** VAPID JWT (RFC 8292): ES256 over {aud, exp, sub}. WebCrypto's ECDSA signature is already JOSE's r||s form. */
+export async function vapidAuth(endpoint, jwk, publicKey, subject = PUSH_SUBJECT, now = Date.now()) {
+  const enc = o => b64u.enc(te.encode(JSON.stringify(o)));
+  const unsigned = `${enc({ typ: 'JWT', alg: 'ES256' })}.${enc({ aud: new URL(endpoint).origin, exp: Math.floor(now / 1000) + 12 * 3600, sub: subject })}`;
+  const key = await crypto.subtle.importKey('jwk', jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, te.encode(unsigned));
+  return `vapid t=${unsigned}.${b64u.enc(sig)}, k=${publicKey}`;
+}
+
 export class Room {
   constructor(accountId, store, net, opts = {}) {
     if (!isAccountId(accountId)) throw httpError(400, 'Invalid account');
     this.accountId = accountId; this.store = store; this.net = net;
     this.maxDevices = opts.maxDevices || MAX_DEVICES;
+    this.fetch = opts.fetch || ((u, i) => fetch(u, i));
+    // Runtimes that make a Room per call (node.mjs) share push state across them; a Durable Object keeps its Room.
+    this.shared = opts.shared || { lastPush: new Map(), vapid: new Map() };
+  }
+
+  // ---------------------------------------------------------------- Web Push
+  vapid() {
+    // One key per account, ever: concurrent first calls share one generation.
+    const m = this.shared.vapid;
+    if (!m.has(this.accountId)) m.set(this.accountId, this.makeVapid().catch(e => { m.delete(this.accountId); throw e; }));
+    return m.get(this.accountId);
+  }
+  async makeVapid() {
+    let v = await this.store.get('vapid');
+    if (!v) {
+      const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+      const jwk = await crypto.subtle.exportKey('jwk', kp.privateKey);
+      const raw = new Uint8Array(await crypto.subtle.exportKey('raw', kp.publicKey));
+      v = { jwk: { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y, d: jwk.d }, publicKey: b64u.enc(raw) };
+      await this.store.put('vapid', v);
+    }
+    return v;
+  }
+  /** The account's application server key, for PushManager.subscribe(). */
+  async pushKey() { return (await this.vapid()).publicKey; }
+  async setPush(deviceId, endpoint) {
+    const d = await this.store.get('device:' + deviceId);
+    if (!d || d.kind !== 'phone') throw httpError(403, 'Only phones receive pushes');
+    if (!pushEndpointOk(endpoint)) throw httpError(400, 'Unsupported push service');
+    await this.store.put('push:' + deviceId, { endpoint, created: Date.now() });
+    return true;
+  }
+  async clearPush(deviceId) { await this.store.delete('push:' + deviceId); return true; }
+
+  /** A computer asked to wake its phones: an empty push to each subscribed phone that is offline right now. */
+  async pushOffline(now = Date.now()) {
+    const subs = await this.store.list('push:');
+    if (!subs.length) return 0;
+    const v = await this.vapid();
+    let sent = 0;
+    for (const [k, sub] of subs) {
+      const id = k.slice(5);
+      if (this.net.sockets(id).length) continue;             // online: it already got the message
+      const last = this.shared.lastPush;
+      if (now - (last.get(id) || 0) < PUSH_GAP_MS) continue;
+      last.set(id, now);
+      try {
+        const res = await this.fetch(sub.endpoint, { method: 'POST', headers: { TTL: '3600', Urgency: 'high', Authorization: await vapidAuth(sub.endpoint, v.jwk, v.publicKey, PUSH_SUBJECT, now) } });
+        if (res.status === 404 || res.status === 410) await this.store.delete(k);   // unsubscribed or expired
+        else if (res.ok) sent++;
+      } catch { /* the push service is unreachable: try next time */ }
+    }
+    return sent;
   }
 
   async account() { return (await this.store.get('account')) || null; }
@@ -341,6 +419,7 @@ export class Room {
     const d = await this.store.get('device:' + id);
     if (!d) return false;
     await this.store.delete('device:' + id);
+    await this.store.delete('push:' + id);
     for (const s of this.net.sockets(id)) this.net.close(s.ws, 4001);
     await this.presence();
     return true;
@@ -360,6 +439,12 @@ export class Room {
     let m; try { m = JSON.parse(text); } catch { return; }
     if (!m || typeof m !== 'object' || Array.isArray(m)) return;
     if (m.t === 'ping') { this.net.send(ws, '{"t":"pong"}'); return; }
+    if (m.t === 'push') {
+      // Only a computer wakes phones (it has something waiting for them). The push carries nothing.
+      const d = await this.store.get('device:' + deviceId);
+      if (d && d.kind === 'computer') await this.pushOffline();
+      return;
+    }
     if (m.t !== 'msg' || typeof m.to !== 'string' || !DEVICE_ID_RE.test(m.to) || typeof m.data !== 'string' || m.to === deviceId) return;
     const targets = this.net.sockets(m.to);
     if (!targets.length) { this.net.send(ws, JSON.stringify({ t: 'offline', to: m.to })); return; }
@@ -398,7 +483,7 @@ export async function routeHttp(request, ctx) {
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: { ...CORS, ...SEC } });
   try {
     if ((p === '/' || p === '/api/info') && request.method === 'GET') {
-      return json(200, { app: 'tetherline-relay', version: VERSION, github: githubReady(cfg), pkce: true, deviceFlow: true });
+      return json(200, { app: 'tetherline-relay', version: VERSION, github: githubReady(cfg), pkce: true, deviceFlow: true, push: true });
     }
 
     // 1. Phone / web app: "Sign in with GitHub" (OAuth web flow).
@@ -481,6 +566,9 @@ export async function routeHttp(request, ctx) {
       if (p === '/api/me' && request.method === 'GET') return json(200, { id: me.id, kind: me.kind, name: me.name, account: publicAccount(await room.account()) });
       if (p === '/api/devices' && request.method === 'GET') return json(200, { devices: await room.devices(), you: me.id });
       if (p === '/api/devices/self' && request.method === 'DELETE') return json(200, { ok: await room.removeDevice(me.id) });
+      if (p === '/api/push/key' && request.method === 'GET') return json(200, { key: await room.pushKey() });
+      if (p === '/api/push' && request.method === 'POST') { const b = await body(request); return json(200, { ok: await room.setPush(me.id, b.endpoint) }); }
+      if (p === '/api/push' && request.method === 'DELETE') return json(200, { ok: await room.clearPush(me.id) });
       const dm = /^\/api\/devices\/([A-Za-z0-9_-]{8,40})$/.exec(p);
       if (dm && request.method === 'DELETE') {
         // Any device may remove itself; removing another one takes a computer (phones never manage the account).

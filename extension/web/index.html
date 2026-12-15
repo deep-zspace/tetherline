@@ -2,9 +2,9 @@
 <html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
-<meta name="tetherline-version" content="0.8.0">
+<meta name="tetherline-version" content="0.9.0">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<meta name="theme-color" content="#0b120f">
+<meta name="theme-color" content="#141519">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>Tetherline</title>
@@ -22,6 +22,11 @@
       <img class="logo" src="icon.svg" alt="">
       <h1>Tetherline</h1>
       <p>Control Claude Code on your computer from here.</p>
+      <ul class="feats">
+        <li><span data-icon="eye"></span>Live with VS Code</li>
+        <li><span data-icon="shield"></span>End-to-end encrypted</li>
+        <li><span data-icon="plug"></span>Bedrock, Vertex, API</li>
+      </ul>
       <div id="gh-wrap" hidden>
         <button id="gh-btn" class="btn accent wide gh-btn" data-icon="github">Sign in with GitHub</button>
         <p class="fine">Works from anywhere. Messages are end-to-end encrypted, so the relay can't read them, and you approve this phone once on each computer.</p>
@@ -53,6 +58,7 @@
     <main class="scroll" id="home-main">
       <div id="update-note" class="update-note" hidden></div>
       <div id="sync-warn" class="note warn" hidden>VS Code is reconnecting Claude tabs to Tetherline. Reload VS Code if this doesn't clear.</div>
+      <div id="phone-reqs" hidden></div>
       <section id="relay-sec" hidden><div id="relay-cards"></div></section>
       <section id="needs-sec" hidden>
         <h3 class="section">Needs you</h3>

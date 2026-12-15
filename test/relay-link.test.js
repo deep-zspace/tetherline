@@ -598,3 +598,43 @@ test('real bridge: an approved relay phone uses the local protocol; revocation i
   assert.equal([...b.clients].filter(x => x.kind === 'relay').length, 0);
   assert.equal(phone.events('res').find(r => r.id === 3), undefined);
 });
+
+test('real bridge: a phone you already approved approves the next one (no VS Code needed)', async t => {
+  const { Bridge } = require('../extension/bridge/server');
+  const relay = await fakeRelay();
+  const b = new Bridge({ port: 0, host: '127.0.0.1', claudePath: '/nonexistent/claude', workspaceFolders: () => [HOME], relayHome: path.join(HOME, 'bridge-relay2'), service: true });
+  await b.start();
+  t.after(async () => { await b.stop(); await relay.close(); });
+  const approvals = [];
+  b.relay.on('approval', a => approvals.push(a));
+  b.relay.devicePollMs = 5;
+  await b.relay.signIn({ url: relay.url, name: 'Service box' });
+  await waitFor(() => b.relay.connected);
+  const first = await FakePhone.create(relay, 'phoneEEEE1', 'Pixel');
+  relay.presence();
+  await waitFor(() => b.relay.phones.has(first.id));
+  await first.hello();
+  await waitFor(() => approvals.length === 1);
+  assert.ok(b.relay.approve(first.id, approvals[0].requestId));
+  await waitFor(() => first.events('state').length >= 1, 3000, 'state for the first phone');
+
+  const second = await FakePhone.create(relay, 'phoneFFFF1', 'Tablet');
+  relay.presence();
+  await waitFor(() => b.relay.phones.has(second.id));
+  await second.hello();
+  await waitFor(() => approvals.length === 2);
+  const shown = await waitFor(() => { const s = first.events('state').slice(-1)[0]; return s && s.phoneRequests && s.phoneRequests.find(r => r.phoneId === second.id); }, 3000, 'request shown to the approved phone');
+  assert.equal(shown.code, approvals[1].code, 'the approved phone sees the same safety code');
+  assert.equal(first.events('state').slice(-1)[0].service, true);
+  assert.ok(first.events('phone-request').length >= 1, 'approved phones are told');
+  // A stale or guessed request id is refused.
+  await first.send({ op: 'req', id: 1, method: 'POST', path: '/api/relay/decide', body: { phoneId: second.id, requestId: 'x'.repeat(22), allow: true } });
+  assert.equal((await waitFor(() => first.events('res').find(r => r.id === 1), 3000, 'wrong id')).status, 409);
+  assert.ok(!b.relay.cfg.trusted[second.id]);
+  await first.send({ op: 'req', id: 2, method: 'POST', path: '/api/relay/decide', body: { phoneId: second.id, requestId: shown.requestId, allow: true } });
+  assert.equal((await waitFor(() => first.events('res').find(r => r.id === 2), 3000, 'decide')).status, 200);
+  assert.ok(b.relay.cfg.trusted[second.id], 'second phone approved');
+  await waitFor(() => second.events('state').length >= 1, 3000, 'second phone gets state');
+  await waitFor(() => (first.events('state').slice(-1)[0].phoneRequests || []).length === 0, 3000, 'request cleared');
+  assert.equal(b.canYield(), true);
+});

@@ -67,6 +67,9 @@ export async function startRelay(opts = {}) {
   }
   const trustProxy = env.TRUST_PROXY === '1';
   const socketsByRoom = new Map();   // accountId -> Map(ws -> deviceId); only accounts with live sockets
+  // Push state, filled only by signed-in devices (bounded by their number), never by anonymous requests.
+  const shared = { lastPush: new Map(), vapid: new Map() };
+  const pushFetch = opts.fetch || ((u, i) => fetch(u, i));
 
   // Rooms are cheap views over the store and the socket map, made per call: nothing is cached
   // per account id, so unauthenticated requests naming random accounts can't grow memory.
@@ -81,7 +84,7 @@ export async function startRelay(opts = {}) {
       },
       send: (ws, text) => { try { ws.send(text); } catch { /* socket already gone */ } },
       close: (ws, code) => { try { ws.close(code); } catch { /* socket already gone */ } },
-    }, { maxDevices: config.maxDevices });
+    }, { maxDevices: config.maxDevices, shared, fetch: pushFetch });
   }
 
   const loginLimit = new Limiter(config.loginPerMinute, 60 * 1000);
