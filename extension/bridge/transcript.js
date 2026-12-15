@@ -160,26 +160,90 @@ function readTranscript(file, limit = 300, opts = {}) {
   return { entries: entries.slice(-limit), size: Buffer.byteLength(text) };
 }
 
+/**
+ * Time of the last compaction in a transcript (ms), or 0. The VS Code panel shows the conversation
+ * from there on, so its agent map does too. Scans only bytes added since the last call.
+ */
+const compactCache = new Map();   // file -> { offset, rest, ts }
+function lastCompactTs(file) {
+  if (!file) return 0;
+  let st;
+  try { st = fs.statSync(file); } catch { return 0; }
+  let c = compactCache.get(file);
+  if (!c || st.size < c.offset) c = { offset: 0, rest: '', ts: 0 };
+  if (st.size > c.offset) {
+    try {
+      const fd = fs.openSync(file, 'r');
+      const CHUNK = 4 * 1024 * 1024;
+      while (c.offset < st.size) {
+        const len = Math.min(CHUNK, st.size - c.offset);
+        const buf = Buffer.alloc(len);
+        fs.readSync(fd, buf, 0, len, c.offset);
+        c.offset += len;
+        const text = c.rest + buf.toString('utf8');
+        const nl = text.lastIndexOf('\n');
+        c.rest = nl < 0 ? text : text.slice(nl + 1);
+        if (nl < 0) continue;
+        for (const line of text.slice(0, nl).split('\n')) {
+          if (!line.includes('"compact_boundary"')) continue;
+          try { const o = JSON.parse(line); if (o.subtype === 'compact_boundary') c.ts = Math.max(c.ts, Date.parse(o.timestamp) || 0); } catch { /* partial */ }
+        }
+      }
+      fs.closeSync(fd);
+    } catch { /* unreadable: keep what we had */ }
+    if (c.rest.length > 1024 * 1024) c.rest = '';   // a giant unfinished line is never a boundary marker
+  }
+  compactCache.set(file, c);
+  if (compactCache.size > 200) compactCache.delete(compactCache.keys().next().value);
+  return c.ts;
+}
+
 /** Peek at the head of a transcript for title + cwd without reading it all. */
+/** "<pasted_content …>…</pasted_content>" and similar wrappers read as a short label, like the VS Code panel shows them. */
+function cleanTitle(t) {
+  return String(t || '')
+    .replace(/<pasted_content[^>]*>[\s\S]*?(<\/pasted_content>|$)/g, '[Pasted text] ')
+    .replace(/<\/?[a-z][\w-]*[^>]*>/g, ' ')
+    .replace(/\s+/g, ' ').trim().slice(0, 120);
+}
+
+/**
+ * Title and cwd of a transcript, chosen the way the VS Code panel does it: a title you set, then the
+ * AI-generated title (both appended to the end of the file over time), then the conversation summary,
+ * then the first prompt. Reads only the first and last 256 KB.
+ */
 function peekMeta(file) {
-  const meta = { title: null, cwd: null, customTitle: null };
-  try {
-    const fd = fs.openSync(file, 'r');
-    const buf = Buffer.alloc(256 * 1024);
-    const n = fs.readSync(fd, buf, 0, buf.length, 0);
-    fs.closeSync(fd);
-    for (const o of parseLines(buf.slice(0, n).toString('utf8'))) {
+  const meta = { title: null, cwd: null, customTitle: null, aiTitle: null, summary: null, lastPrompt: null };
+  const scan = (text, fromTail) => {
+    for (const o of parseLines(text)) {
       if (!meta.cwd && o.cwd) meta.cwd = o.cwd;
       if (o.type === 'custom-title' && o.customTitle) meta.customTitle = o.customTitle;
-      if (o.type === 'summary' && o.summary && !meta.customTitle) meta.customTitle = o.summary;
-      if (!meta.title && o.type === 'user' && !o.isMeta && !o.isSidechain) {
+      if (o.type === 'ai-title' && o.aiTitle) meta.aiTitle = o.aiTitle;
+      if (o.type === 'summary' && o.summary) meta.summary = o.summary;
+      if (o.type === 'last-prompt' && o.lastPrompt) meta.lastPrompt = o.lastPrompt;
+      if (!fromTail && !meta.title && o.type === 'user' && !o.isMeta && !o.isSidechain) {
         const c = o.message && o.message.content;
-        const t = typeof c === 'string' ? c : Array.isArray(c) ? (c.find(b => b.type === 'text' && !/^\s*</.test(b.text || '')) || {}).text : null;
-        if (t && !/^\s*</.test(t)) meta.title = t.replace(/\s+/g, ' ').trim().slice(0, 120);
+        const t = typeof c === 'string' ? c : Array.isArray(c) ? (c.find(b => b.type === 'text' && !/^\s*<(system-reminder|local-command|command-)/.test(b.text || '')) || {}).text : null;
+        if (t && !/^\s*<(system-reminder|local-command|command-)/.test(t)) meta.title = cleanTitle(t);
       }
-      if (meta.title && meta.cwd) break;
     }
+  };
+  try {
+    const st = fs.statSync(file);
+    const fd = fs.openSync(file, 'r');
+    const N = 256 * 1024;
+    const head = Buffer.alloc(Math.min(N, st.size));
+    fs.readSync(fd, head, 0, head.length, 0);
+    scan(head.toString('utf8'), false);
+    if (st.size > N) {
+      const tail = Buffer.alloc(N);
+      fs.readSync(fd, tail, 0, N, st.size - N);
+      const t = tail.toString('utf8');
+      scan(t.slice(t.indexOf('\n') + 1), true);
+    }
+    fs.closeSync(fd);
   } catch { /* ignore */ }
+  meta.best = cleanTitle(meta.customTitle || meta.aiTitle || meta.summary || meta.title || meta.lastPrompt) || null;
   return meta;
 }
 
@@ -205,7 +269,7 @@ function listRecent(limit = 40) {
   files.sort((a, b) => b.mtime - a.mtime);
   return files.slice(0, limit).map(x => {
     const m = peekMeta(x.f);
-    return { id: x.id, transcriptPath: x.f, cwd: m.cwd, title: m.customTitle || m.title || '(untitled)', mtime: x.mtime };
+    return { id: x.id, transcriptPath: x.f, cwd: m.cwd, title: m.best || '(untitled)', mtime: x.mtime };
   }).filter(x => x.title !== '(untitled)' || x.cwd);
 }
 
@@ -250,4 +314,4 @@ class Tailer {
   close() { clearInterval(this.timer); }
 }
 
-module.exports = { readTranscript, listRecent, findTranscript, peekMeta, normalize, clipInput, Tailer, PROJECTS_DIR };
+module.exports = { cleanTitle, readTranscript, listRecent, findTranscript, peekMeta, normalize, clipInput, Tailer, PROJECTS_DIR, lastCompactTs };

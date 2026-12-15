@@ -1236,7 +1236,7 @@ async function openSession(hostId, id, keepFeed) {
     S.controls = d.controls;
     if (!d.entries.length && !sameSession && !S.queued.length) $('#feed').innerHTML = '<div class="sys">New conversation</div>';
     S.loading = false;
-    S.agents = []; loadAgents();
+    S.agents = []; S.agentsAll = false; S.agentsEarlier = 0; loadAgents();
     addEntries(d.entries, false);
     const q = S.queued; S.queued = [];
     if (q.length) addEntries(q, true);
@@ -1466,6 +1466,7 @@ function renderBlock(e, b) {
     if (String(e.uuid).startsWith('local-')) el.dataset.echo = '1';
     const bub = document.createElement('div'); bub.className = 'bubble';
     if (/^\/\S+/.test(b.text.trim())) { const sp = document.createElement('span'); sp.className = 'cmd'; sp.textContent = b.text.trim(); bub.appendChild(sp); }
+    else if (/<pasted_content[\s>]/.test(b.text)) renderPasted(bub, b.text);
     else bub.textContent = b.text;
     el.appendChild(bub);
     return el;
@@ -1480,6 +1481,25 @@ function renderBlock(e, b) {
   }
   if (b.t === 'tool_use') return toolNode(b);
   return null;
+}
+
+/** "<pasted_content>…</pasted_content>" in a prompt shows as a collapsible chip, like the VS Code panel. */
+function renderPasted(bub, text) {
+  const re = /<pasted_content[^>]*>([\s\S]*?)(?:<\/pasted_content>|$)/g;
+  let last = 0, m;
+  while ((m = re.exec(text))) {
+    const before = text.slice(last, m.index).replace(/^\s*\n|\n\s*$/g, '');
+    if (before.trim()) bub.appendChild(document.createTextNode(before));
+    const body = m[1].replace(/^\n+|\n+$/g, '');
+    const d = document.createElement('details'); d.className = 'pasted';
+    const n = body ? body.split('\n').length : 0;
+    d.innerHTML = `<summary>${icon('file')}<span>Pasted text · ${n} line${n === 1 ? '' : 's'}</span></summary><pre></pre>`;
+    d.querySelector('pre').textContent = body;
+    bub.appendChild(d);
+    last = re.lastIndex;
+  }
+  const after = text.slice(last).replace(/^\s*\n|\n\s*$/g, '');
+  if (after.trim()) bub.appendChild(document.createTextNode(after));
 }
 
 // ---------------------------------------------------------------- live drafts
@@ -1518,7 +1538,7 @@ function clearDraft() { S.draft = null; document.querySelectorAll('#feed .draft-
 function toolSummary(name, i) {
   i = i || {};
   switch (name) {
-    case 'Bash': return i.command;
+    case 'Bash': return i.description || i.command;
     case 'Read': case 'Write': case 'Edit': case 'MultiEdit': case 'NotebookEdit': return short(i.file_path || i.notebook_path);
     case 'Grep': return `"${i.pattern}"${i.path ? ' in ' + short(i.path) : ''}`;
     case 'Glob': return i.pattern;
@@ -1562,7 +1582,12 @@ function toolNode(b) {
   el.dataset.tool = b.id;
   el.innerHTML = `<summary><span class="bullet"></span><span class="tn"></span><span class="ta"></span><span class="chev"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></summary><div class="tb"></div>`;
   el.querySelector('.tn').textContent = prettyTool(b.name);
-  el.querySelector('.ta').textContent = toolSummary(b.name, b.input) || '';
+  const ta = el.querySelector('.ta');
+  ta.textContent = toolSummary(b.name, b.input) || '';
+  // Like the VS Code panel: a Bash call is titled by what it does, in plain text; the command is inside.
+  if (b.name === 'Bash' && b.input && b.input.description) ta.classList.add('plain');
+  const delta = editDelta(b.name, b.input);
+  if (delta) { const d = document.createElement('span'); d.className = 'tdelta'; d.innerHTML = `${delta.add ? `<i class="a">+${delta.add}</i>` : ''}${delta.del ? `<i class="d">−${delta.del}</i>` : ''}`; ta.after(d); }
   el.querySelector('.tb').appendChild(toolInputView(b.name, b.input));
   if (b.name === 'TodoWrite') el.open = true;
   const r = S.toolResults.get(b.id);
@@ -1581,14 +1606,37 @@ function fillToolResult(node, r) {
     body.appendChild(box);
     node.open = true;   // images are worth seeing right away, like in VS Code
   }
+  const io = body.querySelector('.io');
+  if (io) {
+    const old2 = io.querySelector('.io-out'); if (old2) old2.remove();
+    if (r.text && r.text.trim()) {
+      const row = document.createElement('div'); row.className = 'io-row io-out' + (r.isError ? ' err' : '');
+      row.innerHTML = '<span class="io-l">OUT</span><pre></pre>'; row.querySelector('pre').textContent = r.text;
+      io.appendChild(row);
+    }
+    return;
+  }
   if (r.text && r.text.trim()) { const pre = document.createElement('pre'); pre.className = 'out result' + (r.isError ? ' err' : ''); pre.textContent = r.text; body.appendChild(pre); }
+}
+/** Lines added/removed by an edit, for the tool title (VS Code shows "Added 10 lines"). */
+function editDelta(name, i) {
+  i = i || {};
+  const lines = t => (t ? String(t).split('\n').length : 0);
+  if (name === 'Edit') return { add: lines(i.new_string), del: lines(i.old_string) };
+  if (name === 'MultiEdit') return (i.edits || []).reduce((a, e) => ({ add: a.add + lines(e.new_string), del: a.del + lines(e.old_string) }), { add: 0, del: 0 });
+  if (name === 'Write') return { add: lines(i.content), del: 0 };
+  return null;
 }
 function toolInputView(name, i) {
   i = i || {};
   const wrap = document.createElement('div');
-  if (name === 'Bash') {
-    if (i.description) { const d = document.createElement('div'); d.className = 'tdesc'; d.textContent = i.description; wrap.appendChild(d); }
-    const pre = document.createElement('pre'); pre.className = 'out'; pre.textContent = '$ ' + (i.command || ''); wrap.appendChild(pre);
+  if (name === 'Bash' || name === 'BashOutput' || name === 'PowerShell') {
+    // IN / OUT box, as in the VS Code panel. OUT is added when the result arrives.
+    const io = document.createElement('div'); io.className = 'io';
+    const row = document.createElement('div'); row.className = 'io-row';
+    row.innerHTML = '<span class="io-l">IN</span><pre></pre>';
+    row.querySelector('pre').textContent = i.command || i.bash_id || '';
+    io.appendChild(row); wrap.appendChild(io);
     return wrap;
   }
   if (name === 'Edit') { wrap.appendChild(diffView(i.file_path, i.old_string, i.new_string)); return wrap; }
@@ -1619,13 +1667,20 @@ function diffView(file, a, b) {
 }
 
 // ================================================================== agents
-async function loadAgents() {
+async function loadAgents(all) {
   if (!S.sid) return;
   const hostId = S.hostId, sid = S.sid;
-  try { const r = await api('GET', `/api/sessions/${sid}/agents`); if (S.hostId === hostId && S.sid === sid) onAgents({ agents: r.agents }); } catch { /* ignore */ }
+  if (all) S.agentsAll = true;
+  try {
+    const r = await api('GET', `/api/sessions/${sid}/agents${S.agentsAll ? '?all=1' : ''}`);
+    if (S.hostId === hostId && S.sid === sid) onAgents({ agents: r.agents, earlier: r.earlier, all: S.agentsAll });
+  } catch { /* ignore */ }
 }
 function onAgents(d) {
+  // Live pushes carry the current stretch only: while "show earlier" is on, refetch the full list instead.
+  if (S.agentsAll && !d.all) { clearTimeout(S.agentsAllT); S.agentsAllT = setTimeout(() => loadAgents(true), 400); return; }
   S.agents = d.agents || [];
+  S.agentsEarlier = d.earlier || 0;
   document.querySelectorAll('#feed .evt-peer[data-from]').forEach(n => { const t = n.querySelector('.evt-t'); if (t) t.textContent = 'Message from ' + agentLabel(n.dataset.from); });
   document.querySelectorAll('#feed .agent-card').forEach(paintAgentCard);
   renderAgentChip();
@@ -1659,9 +1714,11 @@ function openAgentMap(refresh) {
   const list = S.agents || [];
   const agents = list.filter(a => !a.taskType || a.taskType === 'agent' || a.taskType === 'local_agent' || a.subagentType);
   const tasks = list.filter(a => !agents.includes(a));
+  const working = agents.filter(a => a.status === 'running').length;
   S.agentSheet = 'map';
   openSheet(b => {
-    b.innerHTML = `<h2>Agent map</h2><p class="sub">${agents.length} agent${agents.length === 1 ? '' : 's'}${tasks.length ? ` · ${tasks.length} background task${tasks.length === 1 ? '' : 's'}` : ''}</p><div class="opt-list" id="am"></div>`;
+    const sub = [`${agents.length} agent${agents.length === 1 ? '' : 's'}`, working ? `${working} working` : null, tasks.length ? `${tasks.length} running in the background` : null].filter(Boolean).join(' · ');
+    b.innerHTML = `<h2>Agent map</h2><p class="sub">${sub}${S.agentsAll ? ' · whole session' : ' · since the last compaction'}</p><div class="opt-list" id="am"></div>`;
     const box = b.querySelector('#am');
     const row = (dot, title, sub, fn, indent) => {
       const r = document.createElement('div'); r.className = 'opt-row';
@@ -1673,8 +1730,19 @@ function openAgentMap(refresh) {
     };
     row(s.state === 'running' ? 'run' : 'ok', s.title || 'Main agent', [modelName(s.model), 'main agent'].filter(Boolean).join(' · '));
     for (const a of agents) row(statusDot(a.status), a.description, agentMeta(a), () => openAgent(a.toolUseId || a.id), Math.min(a.depth || 1, 3));
+    if (S.agentsEarlier && !S.agentsAll) {
+      const more = document.createElement('button'); more.className = 'btn soft wide'; more.style.marginTop = '10px';
+      more.textContent = `Show ${S.agentsEarlier} earlier agent${S.agentsEarlier === 1 ? '' : 's'}`;
+      more.onclick = () => { more.disabled = true; more.textContent = 'Loading…'; loadAgents(true); };
+      b.appendChild(more);
+    } else if (S.agentsAll) {
+      const less = document.createElement('button'); less.className = 'btn soft wide'; less.style.marginTop = '10px';
+      less.textContent = 'Show only the current part of the conversation';
+      less.onclick = () => { S.agentsAll = false; loadAgents(false); };
+      b.appendChild(less);
+    }
     if (tasks.length) {
-      const h = document.createElement('h4'); h.textContent = 'Background tasks'; b.appendChild(h);
+      const h = document.createElement('h4'); h.textContent = 'Running in the background'; b.appendChild(h);
       const tb = document.createElement('div'); tb.className = 'opt-list'; b.appendChild(tb);
       for (const t of tasks) {
         const r = document.createElement('div'); r.className = 'opt-row';
@@ -1689,7 +1757,7 @@ function openAgentMap(refresh) {
 
 function openAgent(key, refresh) {
   const a = (S.agents || []).find(x => x.toolUseId === key || x.id === key);
-  if (!a) { if (!refresh) { loadAgents().then(() => { if ((S.agents || []).some(x => x.toolUseId === key || x.id === key)) openAgent(key, true); else toast('Agent details are not available yet'); }); } return; }
+  if (!a) { if (!refresh) { loadAgents(true).then(() => { if ((S.agents || []).some(x => x.toolUseId === key || x.id === key)) openAgent(key, true); else toast('Agent details are not available yet'); }); } return; }
   S.agentSheet = 'agent:' + key;
   openSheet(b => {
     b.innerHTML = `<div class="sheet-back"><button class="iconbtn" aria-label="Back"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button><h2></h2></div><p class="sub" id="ag-sub"></p><div id="ag-sum" class="md"></div><details class="think" id="ag-prompt"><summary>Prompt</summary><div class="md"></div></details><div class="actions"><button class="btn primary" id="ag-open">Open transcript</button></div>`;

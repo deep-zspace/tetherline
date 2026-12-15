@@ -163,6 +163,20 @@ input, textarea, select { font: inherit; color: var(--fg); }
 @keyframes pulse { 50% { opacity: .35; } }
 .tool .tn { font-weight: 650; flex: none; }
 .tool .ta { color: var(--dim); font-family: var(--mono); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
+.tool .ta.plain { font-family: var(--sans); font-size: 14px; color: var(--fg2); }
+.tool .tdelta { flex: none; font: 12px var(--mono); display: flex; gap: 6px; }
+.tool .tdelta i { font-style: normal; } .tool .tdelta .a { color: var(--ok); } .tool .tdelta .d { color: var(--bad); }
+.io { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin-top: 6px; background: var(--code-bg); }
+.io-row { display: grid; grid-template-columns: 40px minmax(0, 1fr); align-items: start; }
+.io-row + .io-row { border-top: 1px solid var(--line); }
+.io-l { font: 600 10.5px/1 var(--mono); color: var(--faint); letter-spacing: .04em; padding: 10px 0 0 10px; }
+.io-row pre { margin: 0; padding: 8px 10px; font: 12.5px/1.5 var(--mono); white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow: auto; color: var(--fg2); }
+.io-row.err pre { color: var(--bad); }
+.bubble .pasted { margin: 6px 0; background: rgba(0,0,0,.14); border-radius: 10px; }
+.bubble .pasted summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 6px; padding: 6px 10px; font-size: 13px; }
+.bubble .pasted summary::-webkit-details-marker { display: none; }
+.bubble .pasted summary svg { width: 15px; height: 15px; }
+.bubble .pasted pre { margin: 0; padding: 0 10px 8px; font: 12px/1.45 var(--mono); white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow: auto; }
 .tool .chev { color: var(--faint); flex: none; transition: .15s; }
 .tool .chev svg { width: 16px; height: 16px; }
 .tool[open] .chev { transform: rotate(90deg); }
@@ -413,6 +427,8 @@ svg.ico { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-wi
 .md .code pre { margin: 0; border-radius: 0; border: 0; }
 .md .tbl { overflow-x: auto; margin: .7em 0; border: 1px solid var(--line); border-radius: 12px; }
 .md .tbl table { margin: 0; border: 0; display: table; width: 100%; }
+.md .tbl th, .md .tbl td { overflow-wrap: normal; word-break: normal; min-width: 9em; vertical-align: top; }
+.md .tbl code { white-space: nowrap; }
 .md th { background: var(--surface2); font-weight: 600; }
 .md th, .md td { border: 0; border-bottom: 1px solid var(--line); padding: 7px 10px; }
 .md tr:last-child td { border-bottom: 0; }

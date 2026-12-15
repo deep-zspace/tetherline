@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.2
+
+- **History after reopening a session is complete and in order.** Live messages the bridge remembered were
+  appended after the transcript instead of merged by time, so a reopened long session ended in a wall of
+  "Thought for…" rows from hours earlier. They're now placed by time, limited to the window you're viewing.
+- **Agent map matches the VS Code panel:** agents from the current part of the conversation (since the last
+  compaction) plus anything still running, with "Show earlier agents" for the rest. A resumed agent is no longer
+  listed twice, and ordinary shell commands no longer count as background tasks (only running background ones show).
+  The agent list is cached, so long sessions with hundreds of agents stay fast.
+- **Session titles like VS Code's:** the title you set or the AI-generated title, not the raw first prompt.
+- **Rendering:** Bash calls are titled by what they do with IN/OUT boxes; edits show +added/−removed lines;
+  pasted text shows as a collapsible "Pasted text" chip; table cells no longer break words mid-character
+  and wide tables scroll sideways.
+
 ## 0.6.1
 
 - Android: while Tetherline is on screen it asks for low-latency Wi-Fi. Android's Wi-Fi power saving was adding

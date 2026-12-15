@@ -2,7 +2,7 @@
   "name": "tetherline",
   "displayName": "Tetherline",
   "description": "Phone remote for Claude Code. Live-synced with the Claude Code VS Code panel on any provider (Bedrock, Vertex, API): messages, approvals, plans, agents, model, effort, modes and slash commands. Not affiliated with Anthropic.",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "publisher": "tetherline",
   "author": {
     "name": "Deep Kotadiya",

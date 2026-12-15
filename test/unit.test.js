@@ -141,3 +141,49 @@ test('bridge: pairing, bearer auth, rate limits and the live WebSocket', async (
     await b.stop();
   }
 });
+
+// ------------------------------------------------------------------ history merge and agent map (deep-lumi regressions)
+test('reopen: live entries merge into the transcript window by time; older ones are left out', async () => {
+  const b = new Bridge({ port: 0, host: '127.0.0.1', claudePath: '/nonexistent/claude', workspaceFolders: () => [HOME] });
+  b.driverFor = () => ({});
+  const s = b.session('sess-merge');
+  const at = m => new Date(Date.UTC(2026, 11, 15, 1, m)).toISOString();
+  const file = [
+    { uuid: 'f1', ts: at(10), role: 'assistant', blocks: [{ t: 'tool_use', id: 't1', name: 'Bash', input: {} }] },
+    { uuid: 'f2', ts: at(12), role: 'assistant', blocks: [{ t: 'text', text: 'done' }] },
+  ];
+  s.buffer = [
+    { uuid: 'old', ts: new Date(Date.UTC(2026, 11, 14, 19, 31)).toISOString(), role: 'assistant', blocks: [{ t: 'thinking', text: '', ms: 4800 }] },
+    { uuid: 'th', ts: at(11), role: 'assistant', blocks: [{ t: 'thinking', text: '', ms: 3000 }] },   // file copy had no duration
+    { uuid: 'f2', ts: at(12), role: 'assistant', blocks: [{ t: 'text', text: 'done' }] },
+    { uuid: 'new', ts: at(13), role: 'assistant', blocks: [{ t: 'text', text: 'not in the file yet' }] },
+  ];
+  const out = b.mergeBuffered('sess-merge', file);
+  assert.deepEqual(out.map(e => e.uuid), ['f1', 'th', 'f2', 'new']);
+});
+
+test('agent map: resumed agents merge, shell commands are not agents, and the view starts at the last compaction', () => {
+  const { AgentTracker } = require('../extension/bridge/agents');
+  const dir = fs.mkdtempSync(path.join(HOME, 'agents-'));
+  const tp = path.join(dir, 'sess.jsonl');
+  const boundary = Date.now() - 60 * 60 * 1000;
+  fs.writeFileSync(tp, JSON.stringify({ type: 'system', subtype: 'compact_boundary', timestamp: new Date(boundary).toISOString() }) + '\n');
+  const sub = path.join(dir, 'sess', 'subagents'); fs.mkdirSync(sub, { recursive: true });
+  const disk = (id, desc, ageMs, tool) => {
+    fs.writeFileSync(path.join(sub, `agent-${id}.meta.json`), JSON.stringify({ description: desc, agentType: 'lumi-coder', toolUseId: tool, finished: true, requestShape: 'background' }));
+    const f = path.join(sub, `agent-${id}.jsonl`); fs.writeFileSync(f, '{}\n');
+    const t = new Date(Date.now() - ageMs); fs.utimesSync(f, t, t);
+  };
+  disk('aold1', 'From last week', 7 * 24 * 3600e3, 'toolu_old');
+  disk('a263d4', 'P1b-C1 x86 link service files', 10 * 60e3, 'toolu_first');
+  const a = new AgentTracker();
+  // The same agent resumed with SendMessage: new tool call, same agent id.
+  a.onMessage({ type: 'system', subtype: 'task_started', task_id: 'a263d4', tool_use_id: 'toolu_resume', description: 'P1b-C1 x86 link service files', task_type: 'local_agent' });
+  a.onMessage({ type: 'system', subtype: 'task_started', task_id: 'b1', tool_use_id: 'toolu_b1', description: 'ls -la', task_type: 'local_bash' });
+  a.onMessage({ type: 'system', subtype: 'task_notification', task_id: 'b1', status: 'completed' });
+  a.onMessage({ type: 'system', subtype: 'task_started', task_id: 'b2', tool_use_id: 'toolu_b2', description: 'Watch CI', task_type: 'local_bash', is_backgrounded: true });
+  const l = a.list(tp);
+  assert.deepEqual(l.agents.map(x => x.description).sort(), ['P1b-C1 x86 link service files', 'Watch CI']);
+  assert.equal(l.earlier, 1);
+  assert.equal(a.list(tp, { all: true }).agents.length, 3);
+});

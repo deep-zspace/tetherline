@@ -46,6 +46,15 @@ const PAGE_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsaf
 // The API is bearer-token only (no cookies), so it can be called cross-origin safely.
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS', 'Access-Control-Max-Age': '600' };
 
+/** Stable sort of feed entries by timestamp; an entry without one keeps the time of the entry before it. */
+function sortByTime(entries) {
+  let last = 0;
+  return entries
+    .map((e, i) => { const t = Date.parse(e.ts); if (!Number.isNaN(t)) last = t; return { e, i, t: Number.isNaN(t) ? last : t }; })
+    .sort((a, b) => a.t - b.t || a.i - b.i)
+    .map(x => x.e);
+}
+
 const KEY_RE = /^[A-Za-z0-9][\w-]{0,79}$/;
 function isLoopback(addr) { return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1'; }
 function rid() { return crypto.randomBytes(8).toString('hex'); }
@@ -157,10 +166,24 @@ class Bridge extends EventEmitter {
     if (!s.transcriptPath && !id.startsWith('tap-') && !id.startsWith('new-')) s.transcriptPath = T.findTranscript(id);
     if (!s.title && s.transcriptPath) {
       const m = T.peekMeta(s.transcriptPath);
-      s.title = m.customTitle || m.title;
+      s.title = m.best;
       if (!s.cwd) s.cwd = m.cwd;
     }
     return s;
+  }
+
+  /** The AI title (or one you set) lands in the transcript after a turn: pick it up like VS Code does. */
+  refreshTitle(s) {
+    if (!s) return;
+    if (!s.transcriptPath && s.id && !s.id.startsWith('tap-') && !s.id.startsWith('new-')) s.transcriptPath = T.findTranscript(s.id);
+    if (!s.transcriptPath) return;
+    // The file is written a moment after the result arrives; look again shortly.
+    clearTimeout(s._titleT);
+    s._titleT = setTimeout(() => {
+      const t = T.peekMeta(s.transcriptPath).best;
+      if (t && t !== s.title) { s.title = t; this.broadcastState(); }
+    }, 1500);
+    if (s._titleT.unref) s._titleT.unref();
   }
 
   tapFor(key) {
@@ -212,7 +235,8 @@ class Bridge extends EventEmitter {
     clearTimeout(a._push);
     a._push = setTimeout(() => {
       const s = this.sessions.get(key);
-      this.toWatchers('agents', { sessionId: key, agents: a.list(s && s.transcriptPath) });
+      const l = a.list(s && s.transcriptPath);
+      this.toWatchers('agents', { sessionId: key, agents: l.agents, earlier: l.earlier });
       this.broadcastState();
     }, 150);
   }
@@ -365,11 +389,20 @@ class Bridge extends EventEmitter {
     if (!s || !s.buffer.length || !this.driverFor(key)) return entries;
     const uuids = new Set(entries.map(e => e.uuid));
     const userTexts = new Set(entries.filter(e => e.role === 'user').map(e => e.blocks.filter(b => b.t === 'text').map(b => b.text).join('\n').trim()));
-    return entries.concat(s.buffer.filter(e => {
+    // Only live entries inside the window the transcript covers: anything older belongs to history the
+    // phone didn't ask for (and used to land at the bottom of the feed, out of order). Inside the window,
+    // live copies fill what the file holds but the reader hides (e.g. thinking stored without a duration),
+    // or what hasn't been written to the file yet.
+    const start = entries.length ? Date.parse(entries[0].ts) : NaN;
+    const extra = s.buffer.filter(e => {
       if (uuids.has(e.uuid)) return false;
+      const t = Date.parse(e.ts);
+      if (!Number.isNaN(start) && !Number.isNaN(t) && t < start) return false;
       if (String(e.uuid).startsWith('local-')) return !userTexts.has(e.blocks.map(b => b.text).join('\n').trim());
       return true;
-    }));
+    });
+    if (!extra.length) return entries;
+    return sortByTime(entries.concat(extra));
   }
 
   ensureTail(s) {
@@ -543,6 +576,7 @@ class Bridge extends EventEmitter {
           if (s && typeof msg.total_cost_usd === 'number') s.cost = msg.total_cost_usd;
           if (msg.is_error && msg.subtype !== 'error_during_execution' && msg.result) this.toast(`Claude: ${String(msg.result).slice(0, 300)}`, 'error');
           this.flushDeltas(key);
+          this.refreshTitle(s);
           this.broadcast('turn-end', { sessionId: key, cost: s && s.cost, duration: msg.duration_ms, ok: !msg.is_error, title: s && s.title });
           if (s && msg.fast_mode_state) s.fastMode = msg.fast_mode_state;
           this.refreshApplied(key);
@@ -696,6 +730,7 @@ class Bridge extends EventEmitter {
     o.on('result', m => {
       const s = o.sessionId && this.sessions.get(o.sessionId);
       if (o.sessionId) this.refreshApplied(o.sessionId);
+      this.refreshTitle(s);
       if (m.is_error && m.subtype !== 'error_during_execution' && m.result) this.toast(`Claude: ${String(m.result).slice(0, 300)}`, 'error');
       if (o.sessionId) this.broadcast('turn-end', { sessionId: o.sessionId, cost: o.cost, duration: m.duration_ms, ok: !m.is_error, title: s && s.title });
       this.broadcastState();
@@ -1093,7 +1128,8 @@ class Bridge extends EventEmitter {
     if ((mm = p.match(/^\/api\/sessions\/([A-Za-z0-9][\w-]{0,79})\/agents$/)) && m === 'GET') {
       const s = this.session(mm[1]);
       const a = this.agentsOf(mm[1]);
-      return this.json(res, 200, { agents: a ? a.list(s.transcriptPath) : [] });
+      const l = a ? a.list(s.transcriptPath, { all: url.searchParams.get('all') === '1' }) : { agents: [], earlier: 0 };
+      return this.json(res, 200, l);
     }
     if ((mm = p.match(/^\/api\/sessions\/([A-Za-z0-9][\w-]{0,79})\/agents\/([\w:.-]{1,120})\/transcript$/)) && m === 'GET') {
       const s = this.session(mm[1]);

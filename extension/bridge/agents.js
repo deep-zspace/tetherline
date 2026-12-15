@@ -8,6 +8,7 @@ const path = require('path');
 const T = require('./transcript');
 
 const MAX_ENTRIES = 400;
+const MAX_SHOWN = 60;
 
 class AgentTracker {
   constructor() {
@@ -92,17 +93,45 @@ class AgentTracker {
     return false;
   }
 
-  /** Agents in this session: live tasks merged with what Claude Code saved on disk. */
-  list(transcriptPath) {
-    const out = new Map();
-    for (const t of this.tasks.values()) out.set(t.toolUseId || t.id, publicTask(t, this.entries.get(t.toolUseId)));
-    for (const d of diskAgents(transcriptPath)) {
-      const k = d.toolUseId || d.id;
-      const cur = out.get(k);
-      if (cur) { cur.agentId = d.agentId; cur.model = cur.model || d.model; cur.subagentType = cur.subagentType || d.subagentType; cur.description = cur.description || d.description; if (!cur.background && d.background) cur.background = true; }
-      else out.set(k, d);
+  /**
+   * The session's agent map, like the VS Code panel's: agents from the current stretch of the conversation
+   * (since the last compaction) plus anything still running. Shell commands are not agents: only the ones
+   * running in the background are listed. `all: true` returns everything Claude Code has on disk.
+   * Returns { agents, earlier } where `earlier` counts what was left out.
+   */
+  list(transcriptPath, opts = {}) {
+    const merged = [];
+    const byAgent = new Map(), byTool = new Map();
+    for (const t of this.tasks.values()) {
+      const p = publicTask(t, this.entries.get(t.toolUseId));
+      merged.push(p);
+      byAgent.set(p.id, p);                       // a subagent's task id is its agent id
+      if (p.toolUseId) byTool.set(p.toolUseId, p);
     }
-    return [...out.values()].sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0));
+    for (const d of diskAgents(transcriptPath)) {
+      // A resumed agent (SendMessage) runs under a new tool call but keeps its agent id: match on both.
+      const cur = byAgent.get(d.agentId) || (d.toolUseId && byTool.get(d.toolUseId));
+      if (cur) {
+        cur.agentId = d.agentId; cur.model = cur.model || d.model; cur.subagentType = cur.subagentType || d.subagentType;
+        cur.description = cur.description && !/^(Task|.* agent)$/.test(cur.description) ? cur.description : d.description || cur.description;
+        if (!cur.background && d.background) cur.background = true;
+        cur.firstStartedAt = Math.min(cur.startedAt || Infinity, d.startedAt || Infinity);
+        cur.lastActive = Math.max(cur.lastActive || 0, d.lastActive || 0);
+        if (!cur.toolUseId && d.toolUseId) cur.toolUseId = d.toolUseId;
+      } else merged.push(d);
+    }
+    const shell = a => a.taskType === 'local_bash';
+    const pool = merged.filter(a => !shell(a) || (a.status === 'running' && a.background));
+    let keep = pool;
+    if (!opts.all) {
+      const since = T.lastCompactTs(transcriptPath);
+      const active = a => a.status === 'running' || (a.lastActive || a.endedAt || a.startedAt || 0) >= since;
+      keep = since ? pool.filter(active) : pool;
+      // Never compacted but long-lived: show the most recent ones (the rest stay one tap away).
+      if (keep.length > MAX_SHOWN) keep = keep.slice().sort((a, b) => (b.lastActive || b.startedAt || 0) - (a.lastActive || a.startedAt || 0)).slice(0, MAX_SHOWN);
+    }
+    keep = keep.slice().sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0));
+    return { agents: keep, earlier: pool.length - keep.length };
   }
 
   transcript(transcriptPath, key) {
@@ -125,9 +154,15 @@ function publicTask(t, entries) {
     model: t.model || null, startedAt: t.startedAt, endedAt: t.endedAt || null, usage: t.usage || null,
     parked: !!t.parked, lastTool: t.lastTool || null, summary: t.summary ? String(t.summary).slice(0, 2000) : null, error: t.error || null,
     prompt: t.prompt || null, workflow: t.workflow || null, depth: t.depth || 1, live: true, messages: entries ? entries.length : 0,
+    lastActive: t.status === 'running' ? Date.now() : (t.endedAt || t.startedAt || 0),
   };
 }
 
+/**
+ * Subagents Claude Code saved for this session (<session>/subagents/agent-*.meta.json + .jsonl).
+ * Cached per file and re-read only when a file changes: long sessions have hundreds of agents.
+ */
+const diskCache = new Map();   // meta file -> { mtime, size, jsonlMtime, value }
 function diskAgents(transcriptPath) {
   if (!transcriptPath) return [];
   const dir = path.join(transcriptPath.replace(/\.jsonl$/, ''), 'subagents');
@@ -137,26 +172,39 @@ function diskAgents(transcriptPath) {
   for (const n of names) {
     const m = n.match(/^agent-([\w-]+)\.meta\.json$/);
     if (!m) continue;
-    let meta = {};
-    try { meta = JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')); } catch { continue; }
+    const metaFile = path.join(dir, n);
     const file = path.join(dir, `agent-${m[1]}.jsonl`);
-    let st = null; try { st = fs.statSync(file); } catch { /* no transcript */ }
-    let prompt = null;
-    if (st) {
-      try {
-        const fd = fs.openSync(file, 'r'); const buf = Buffer.alloc(Math.min(st.size, 64 * 1024)); fs.readSync(fd, buf, 0, buf.length, 0); fs.closeSync(fd);
-        const first = JSON.parse(buf.toString('utf8').split('\n')[0]);
-        const c = first.message && first.message.content;
-        prompt = typeof c === 'string' ? c : Array.isArray(c) ? (c.find(x => x.type === 'text') || {}).text : null;
-      } catch { /* ignore */ }
+    let mst, st = null;
+    try { mst = fs.statSync(metaFile); } catch { continue; }
+    try { st = fs.statSync(file); } catch { /* no transcript */ }
+    const c = diskCache.get(metaFile);
+    let base;
+    if (c && c.mtime === mst.mtimeMs && c.size === mst.size && c.hasFile === !!st) base = c.value;
+    else {
+      let meta = {};
+      try { meta = JSON.parse(fs.readFileSync(metaFile, 'utf8')); } catch { continue; }
+      let prompt = null;
+      if (st) {
+        try {
+          const fd = fs.openSync(file, 'r'); const buf = Buffer.alloc(Math.min(st.size, 64 * 1024)); fs.readSync(fd, buf, 0, buf.length, 0); fs.closeSync(fd);
+          const first = JSON.parse(buf.toString('utf8').split('\n')[0]);
+          const ct = first.message && first.message.content;
+          prompt = typeof ct === 'string' ? ct : Array.isArray(ct) ? (ct.find(x => x.type === 'text') || {}).text : null;
+        } catch { /* ignore */ }
+      }
+      base = {
+        id: 'disk:' + m[1], agentId: m[1], toolUseId: meta.toolUseId || null, description: meta.description || `${meta.agentType || 'agent'}`,
+        subagentType: meta.agentType || null, taskType: 'agent', finished: !!meta.finished,
+        background: meta.requestShape === 'background', model: meta.model || null,
+        startedAt: st ? st.birthtimeMs || st.ctimeMs : mst.ctimeMs, usage: null,
+        prompt: prompt ? String(prompt).slice(0, 20000) : null, live: false, file: st ? file : null, messages: null,
+      };
+      diskCache.set(metaFile, { mtime: mst.mtimeMs, size: mst.size, hasFile: !!st, value: base });
+      if (diskCache.size > 5000) diskCache.delete(diskCache.keys().next().value);
     }
-    out.push({
-      id: 'disk:' + m[1], agentId: m[1], toolUseId: meta.toolUseId || null, description: meta.description || `${meta.agentType || 'agent'}`,
-      subagentType: meta.agentType || null, taskType: 'agent', status: meta.finished ? 'completed' : (st && Date.now() - st.mtimeMs < 60000 ? 'running' : 'stopped'),
-      background: meta.requestShape === 'background', model: meta.model || null,
-      startedAt: st ? st.birthtimeMs || st.ctimeMs : null, endedAt: meta.finished && st ? st.mtimeMs : null, usage: null,
-      prompt: prompt ? String(prompt).slice(0, 20000) : null, live: false, file: st ? file : null, messages: null,
-    });
+    const lastActive = st ? st.mtimeMs : mst.mtimeMs;
+    const status = base.finished ? 'completed' : (Date.now() - lastActive < 60000 ? 'running' : 'stopped');
+    out.push({ ...base, status, lastActive, endedAt: base.finished ? lastActive : null });
   }
   return out;
 }
