@@ -21,6 +21,7 @@ const T = require('./transcript');
 const { OwnedSession } = require('./owned');
 const { LiveServer } = require('./live');
 const { Auth, HOME, socketPath } = require('./auth');
+const hooksLib = require('./hooks');
 const { MediaStore } = require('./media');
 const { AgentTracker } = require('./agents');
 const WS = require('./ws');
@@ -112,7 +113,9 @@ class Bridge extends EventEmitter {
     this.opts = opts;
     this.log = opts.log || (() => {});
     this.auth = new Auth({ configFile: opts.configFile });
-    this.away = !!opts.away;
+    // Away mode lives in ~/.tetherline (shared by every host: VS Code windows and the background service).
+    this.awayFile = path.join(opts.relayHome || HOME, 'away');
+    this.away = opts.away !== undefined ? !!opts.away : fs.existsSync(this.awayFile);
     this.sessions = new Map();   // key -> session record
     this.owned = new Map();      // key -> OwnedSession
     this.pending = new Map();    // id -> pending item
@@ -216,6 +219,8 @@ class Bridge extends EventEmitter {
     this.port = this.servers[0].address().port;
     try { await this.live.start(); }
     catch (e) { await Promise.all(this.servers.map(x => new Promise(r => x.close(() => r())))); throw e; }
+    // Hooks read the port from ~/.tetherline/port, so terminal sessions reach this bridge on whatever port it got.
+    if (!this.opts.noPortFile) hooksLib.writePort(this.port);
     this.heartbeat = setInterval(() => this.ping(), 20000);
     this.gc = setInterval(() => this.collect(), 60000);
     // Only once this process really hosts the bridge: a second window must never run a second link.
@@ -361,12 +366,14 @@ class Bridge extends EventEmitter {
       pending: [...this.pending.values()].map(p => this.publicPending(p)),
       phones: [...this.clients].filter(c => c.deviceId !== 'local').length,
       service: !!this.opts.service,
-      phoneRequests: this.relay.pendingRequests().map(r => ({ phoneId: r.phoneId, requestId: r.requestId, name: r.name, code: r.code, expires: r.expires })),
+      // expiresIn, not a time of day: the phone's clock may differ from this computer's.
+      phoneRequests: this.relay.pendingRequests().map(r => ({ phoneId: r.phoneId, requestId: r.requestId, name: r.name, code: r.code, expiresIn: Math.max(0, r.expires - Date.now()) })),
     };
   }
 
   setAway(on) {
     this.away = !!on;
+    try { if (this.away) fs.writeFileSync(this.awayFile, '1', { mode: 0o600 }); else fs.rmSync(this.awayFile, { force: true }); } catch { /* best effort */ }
     if (!this.away) for (const p of [...this.pending.values()]) if (p.kind === 'waiting') this.deliver(p, { release: true });
     this.toast(this.away ? 'Away mode on: terminal sessions send approvals and replies to your phone' : 'Away mode off');
     this.broadcastState();

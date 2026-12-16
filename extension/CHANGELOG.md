@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.9.3
+
+Fixes from a second full review, mostly around the background service and the dev container port fallback:
+- **Updates never interrupt a phone-started turn.** New files and settings are staged, and the background
+  service restarts itself once nothing is running. Its settings now live in `~/.tetherline/service.json`, so
+  changing them doesn't touch the systemd unit or launch agent. Services from 0.9.2 are restarted once.
+- **Stop the bridge** now also keeps the background service off, until you start it again.
+- **Away mode** is shared by VS Code and the background service (`~/.tetherline/away`).
+- The background service uses the same port fallback as VS Code (a dev container's forwarded bridge no longer
+  keeps it from running), and a VS Code window joins this computer's bridge on whatever port it runs.
+- **Terminal hooks follow the bridge's port** (`~/.tetherline/port`), so they never reach another environment's
+  bridge. Out-of-date hooks get a one-time prompt to update.
+- New-phone approval cards use the time left as the computer counts it, so a phone whose clock is off still
+  sees them, and they disappear when that computer goes offline.
+- Agent maps with a loop in their parent links no longer hang.
+- Smaller: systemd quoting of `$`, a clearer message when no port is free (with retries), activation no longer
+  waits on slow ports.
+
 ## 0.9.2
 
 **Security** (from a full code review):

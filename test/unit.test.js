@@ -255,6 +255,38 @@ test('background service: hosts the bridge, then hands it to a VS Code window th
   agent.destroy();
 });
 
+test('background service: stays off after "Stop", skips another environment\'s port, restarts itself only when idle', async () => {
+  const { spawn } = require('child_process');
+  const net = require('net');
+  const http = require('http');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-svc2-'));
+  const free = () => new Promise(r => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+  let port = await free();
+  // Another environment's Tetherline (a dev container's forwarded bridge) holds the base port.
+  const otherHome = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-svc2-o-'));
+  const other = new Bridge({ port, host: '127.0.0.1', claudePath: '/nonexistent/claude', workspaceFolders: () => [], configFile: path.join(otherHome, 'config.json'), socketPath: path.join(otherHome, 'b.sock'), relayHome: otherHome, noPortFile: true });
+  try { await other.start(); } catch { port = await free(); }
+  fs.writeFileSync(path.join(home, 'stopped'), '1');
+  const child = spawn(process.execPath, [path.join(__dirname, '..', 'extension', 'bridge', 'service.js'), '--port', String(port), '--host', '127.0.0.1', '--claude', '/nonexistent/claude'],
+    { env: { ...process.env, TETHERLINE_HOME: home }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = ''; child.stdout.on('data', d => { out += d; }); child.stderr.on('data', d => { out += d; });
+  const exited = new Promise(r => child.on('exit', code => r(code)));
+  try {
+    const ping = p => new Promise(r => { const q = http.get({ host: '127.0.0.1', port: p, path: '/api/ping', timeout: 1000 }, res => { let d = ''; res.on('data', c => { d += c; }); res.on('end', () => { try { r(JSON.parse(d)); } catch { r(null); } }); }); q.on('error', () => r(null)); q.on('timeout', () => { q.destroy(); r(null); }); });
+    await new Promise(r => setTimeout(r, 1500));
+    assert.equal(await ping(port + 1), null, 'stopped: does not host');
+    fs.rmSync(path.join(home, 'stopped'));
+    const until = async (fn, ms, what) => { const end = Date.now() + ms; while (Date.now() < end) { if (await fn()) return; await new Promise(r => setTimeout(r, 200)); } assert.fail(`timed out: ${what}\n${out}`); };
+    await until(async () => !!(await ping(port + 1)), 9000, 'hosts on the next port');
+    const { localToken } = JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8'));
+    const { bridgeId } = require('../extension/bridge/server');
+    assert.equal((await ping(port + 1)).id, bridgeId(localToken));
+    assert.equal(fs.readFileSync(path.join(home, 'port'), 'utf8'), String(port + 1), 'hooks follow it');
+    fs.writeFileSync(path.join(home, 'service-restart'), '1');
+    assert.equal(await Promise.race([exited, new Promise(r => setTimeout(() => r('still running'), 9000))]), 0, 'restarts (exits for systemd) when idle');
+  } finally { child.kill('SIGTERM'); await other.stop().catch(() => {}); }
+});
+
 test('background service files: quoted ExecStart (systemd) and escaped launch agent (macOS)', () => {
   const Module = require('module');
   const orig = Module._resolveFilename;
@@ -370,4 +402,59 @@ test('VS Code: a bridge on the port from another environment (dev container) is 
     assert.equal(await ext._test.pingBridge(other.port), 'other');
     assert.equal(await ext._test.pingBridge(mine.port), 'mine');
   } finally { await other.stop(); await mine.stop(); }
+});
+
+test('hooks follow the port the bridge really got (port file), and terminal hooks stay current', () => {
+  const hooks = require('../extension/bridge/hooks');
+  const cmd = hooks.hookCommand(8765, 15);
+  assert.ok(cmd.includes(hooks.PORT_FILE) && cmd.includes('|| echo 8765'), cmd);
+  hooks.writePort(8771);
+  assert.equal(fs.readFileSync(hooks.PORT_FILE, 'utf8'), '8771');
+  hooks.writePort('8772; rm -rf /');   // never anything but a port number
+  assert.equal(fs.readFileSync(hooks.PORT_FILE, 'utf8'), '8771');
+  const { execFileSync } = require('child_process');
+  const url = execFileSync('sh', ['-c', `echo "http://127.0.0.1:$(cat '${hooks.PORT_FILE}' 2>/dev/null || echo 8765)/hook"`]).toString().trim();
+  assert.equal(url, 'http://127.0.0.1:8771/hook');
+});
+
+test('away mode is shared by every host of the bridge (VS Code windows and the background service)', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-away-'));
+  const a = new Bridge({ port: 0, host: '127.0.0.1', claudePath: '/nonexistent/claude', workspaceFolders: () => [], relayHome: home, noPortFile: true });
+  assert.equal(a.away, false);
+  a.setAway(true);
+  const b = new Bridge({ port: 0, host: '127.0.0.1', claudePath: '/nonexistent/claude', workspaceFolders: () => [], relayHome: home, noPortFile: true });
+  assert.equal(b.away, true);
+  b.setAway(false);
+  assert.equal(new Bridge({ port: 0, host: '127.0.0.1', claudePath: '/nonexistent/claude', workspaceFolders: () => [], relayHome: home, noPortFile: true }).away, false);
+});
+
+test('agent map: parent loops in task ids are cut instead of recursing forever', () => {
+  const vm = require('vm');
+  const ctx = { document: { addEventListener() {} }, window: {}, S: {}, cleanTitle: t => t, modelName: m => m, fmtDur: () => '', fmtTok: () => '', TASK_TYPES: {}, ICON_PATHS: {}, icon: () => '', esc: x => String(x) };
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'extension', 'web', 'render.js'), 'utf8') + '; this.agentTree = agentTree; this.layoutGraph = layoutGraph;', ctx);
+  const A = { id: 'a', toolUseId: 'ta', agentId: 'ga', parentTaskId: 'tb', taskType: 'local_agent', status: 'completed' };
+  const B = { id: 'b', toolUseId: 'tb', agentId: 'gb', parentTaskId: 'ga', taskType: 'local_agent', status: 'completed' };
+  const C = { id: 'c', toolUseId: 'tc', parentTaskId: 'tb', taskType: 'local_agent', status: 'running' };
+  // Whatever the order, the loop is cut once and C stays under B.
+  for (const order of [[A, B, C], [C, A, B], [B, C, A]]) {
+    const t = ctx.agentTree(order);
+    assert.equal(t.roots.length, 1, order.map(x => x.id).join(''));
+    assert.ok([...t.kids.values()].some(list => list.includes(C)), 'C keeps its parent');
+  }
+  const g = ctx.layoutGraph([C, A, B], { title: 'x', state: 'running' });
+  assert.equal(g.nodes.length, 4);   // root + 3
+});
+
+test('background service: a staged update (<service>-next) is switched in before anything loads, then it exits to restart', () => {
+  const { spawnSync } = require('child_process');
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-stage-'));
+  const dir = path.join(base, 'service'), next = dir + '-next';
+  fs.mkdirSync(path.join(dir, 'bridge'), { recursive: true }); fs.mkdirSync(path.join(next, 'bridge'), { recursive: true });
+  fs.copyFileSync(path.join(__dirname, '..', 'extension', 'bridge', 'service.js'), path.join(dir, 'bridge', 'service.js'));
+  fs.writeFileSync(path.join(next, 'bridge', 'service.js'), '// new version\n');
+  const r = spawnSync(process.execPath, [path.join(dir, 'bridge', 'service.js')], { env: { ...process.env, TETHERLINE_HOME: base }, timeout: 10000 });
+  assert.equal(r.status, 0, String(r.stderr));
+  assert.equal(fs.readFileSync(path.join(dir, 'bridge', 'service.js'), 'utf8'), '// new version\n');
+  assert.ok(!fs.existsSync(next));
 });

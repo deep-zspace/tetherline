@@ -1013,7 +1013,12 @@ function connectHost(h) {
       if (h.relay) hostApi(h, 'GET', '/api/recent').then(x => { r.recent = cleanTitles((x && x.sessions) || []); if (S.view === 'home') renderHome(); }).catch(() => {});
       if (S.hostId === h.id && S.sid) openSession(h.id, S.sid, true);   // catch up on anything missed while offline
     },
-    state: d => { if (d && Array.isArray(d.sessions)) cleanTitles(d.sessions); r.state = d; onState(h.id); },
+    state: d => {
+      if (d && Array.isArray(d.sessions)) cleanTitles(d.sessions);
+      // When each new-phone request ends, by this phone's clock (the computer sends how long is left).
+      for (const q of (d && d.phoneRequests) || []) q.until = q.expiresIn != null ? Date.now() + (Number(q.expiresIn) || 0) : Number(q.expires) || Infinity;   // older bridges send `expires`
+      r.state = d; onState(h.id);
+    },
     entries: d => { if (mine(d)) addEntries(d.entries, true); },
     delta: d => { if (mine(d)) onDelta(d); },
     controls: d => { if (mine(d)) refreshControls(); },
@@ -1220,7 +1225,7 @@ function visibleHosts() { const f = store.get('cr.hostFilter'); return f && host
 function renderPhoneRequests(states) {
   const box = $('#phone-reqs'); if (!box) return;
   const want = [];
-  for (const { h, r } of states) for (const q of (r.state && r.state.phoneRequests) || []) if (q.expires > Date.now()) want.push({ h, q, key: h.id + ':' + q.phoneId + ':' + q.requestId });
+  for (const { h, r } of states) for (const q of (r.connected && r.state && r.state.phoneRequests) || []) if (!(q.until < Date.now())) want.push({ h, q, key: h.id + ':' + q.phoneId + ':' + q.requestId });
   const keys = new Set(want.map(w => w.key));
   for (const el of [...box.children]) if (!keys.has(el.dataset.key)) el.remove();
   const have = new Set([...box.children].map(el => el.dataset.key));

@@ -40,11 +40,27 @@ function writeHeaderFile(hookToken) {
 
 function shq(s) { return `'${String(s).replace(/'/g, `'\\''`)}'`; }
 
+// The port the hosting bridge really listens on (it can move, e.g. when a dev container's forwarded
+// bridge holds the usual one). Hooks read it on every call, so they always reach this computer's bridge.
+const PORT_FILE = path.join(path.dirname(HEADER_FILE), 'port');
+
 function hookCommand(port, timeout) {
   const maxTime = Math.max(3, timeout - 5);
+  const p = Number.isInteger(port) && port > 0 && port < 65536 ? port : 8765;
   return `curl -sS -m ${maxTime} -X POST -H 'Content-Type: application/json' ` +
     `-H @${shq(HEADER_FILE)} -H "X-Tetherline-Owned: \${TETHERLINE_OWNED:-0}" --data-binary @- ` +
-    `http://127.0.0.1:${port}/hook 2>/dev/null || true ${MARK}`;
+    `"http://127.0.0.1:$(cat ${shq(PORT_FILE)} 2>/dev/null || echo ${p})/hook" 2>/dev/null || true ${MARK}`;
+}
+
+/** Called by the bridge that hosts: where hooks should go. Digits only, so the shell can't be fed anything else. */
+function writePort(port) {
+  if (!Number.isInteger(port) || port <= 0 || port >= 65536) return;
+  try {
+    fs.mkdirSync(path.dirname(PORT_FILE), { recursive: true, mode: 0o700 });
+    const tmp = PORT_FILE + '.tmp-' + process.pid;
+    fs.writeFileSync(tmp, String(port), { mode: 0o600 });
+    fs.renameSync(tmp, PORT_FILE);
+  } catch { /* hooks fall back to the configured port */ }
 }
 
 function readSettings() {
@@ -106,7 +122,8 @@ function status(port, hookToken) {
       for (const h of g.hooks || []) {
         if (ours(h.command)) {
           found++;
-          if (h.command.includes(`:${port}/hook`) && h.command.includes(HEADER_FILE)) current++;
+          // Current hooks read the port file; older ones have a fixed port.
+          if ((h.command.includes(PORT_FILE) || h.command.includes(`:${port}/hook`)) && h.command.includes(HEADER_FILE)) current++;
         }
       }
     }
@@ -122,4 +139,4 @@ function refreshHeader(hookToken) {
   try { if (status(0, hookToken) !== 'missing') writeHeaderFile(hookToken); } catch { /* ignore */ }
 }
 
-module.exports = { install, uninstall, status, refreshHeader, SETTINGS, HEADER_FILE };
+module.exports = { install, uninstall, status, refreshHeader, writePort, SETTINGS, HEADER_FILE, PORT_FILE, hookCommand };

@@ -44,8 +44,13 @@ async function activate(context) {
   reg('tetherline.installHooks', installHooks);
   reg('tetherline.uninstallHooks', uninstallHooks);
   reg('tetherline.openInBrowser', () => vscode.env.openExternal(vscode.Uri.parse(`http://127.0.0.1:${port()}/#token=${encodeURIComponent(loadConfig().localToken)}`)));
-  reg('tetherline.start', async () => { await ctx.globalState.update('bridgeStopped', false); startServer(true); });
-  reg('tetherline.stop', async () => { await ctx.globalState.update('bridgeStopped', true); await stopServer(); vscode.window.showInformationMessage('Tetherline stopped. Start it again from the Remote menu.'); });
+  reg('tetherline.start', async () => { await ctx.globalState.update('bridgeStopped', false); setStoppedFlag(false); startServer(true); });
+  reg('tetherline.stop', async () => {
+    await ctx.globalState.update('bridgeStopped', true);
+    setStoppedFlag(true);   // the background service sees this too and stays off
+    await stopServer();
+    vscode.window.showInformationMessage(`Tetherline stopped${serviceInstalled() ? ' (the background service stays off too)' : ''}. Start it again from the Remote menu.`);
+  });
   reg('tetherline.showLog', () => out.show());
   reg('tetherline.relaySignIn', relaySignIn);
   reg('tetherline.relaySignOut', relaySignOut);
@@ -55,7 +60,7 @@ async function activate(context) {
 
   context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => announceFolders()));
   context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(e => {
-    if (e.affectsConfiguration('tetherline.port') || e.affectsConfiguration('tetherline.host') || e.affectsConfiguration('tetherline.claudePath')) {
+    if (['port', 'host', 'claudePath', 'holdMinutes', 'idleMinutes', 'allowBypassPermissions'].some(k => e.affectsConfiguration('tetherline.' + k))) {
       try { refreshService(); } catch (err) { log(`background service: ${err.message}`); }
     }
     if (e.affectsConfiguration('tetherline.port') || e.affectsConfiguration('tetherline.host') || e.affectsConfiguration('tetherline.allowBypassPermissions')) {
@@ -65,6 +70,7 @@ async function activate(context) {
   }));
 
   try { installWrapperFiles(); } catch (e) { log(`could not install wrapper: ${e.message}`); }
+  setStoppedFlag(!!ctx.globalState.get('bridgeStopped'));   // the background service follows this window's Stop
   try { refreshService(); } catch (e) { log(`background service: ${e.message}`); }
   if (cfg().get('autoStart', true) && !ctx.globalState.get('bridgeStopped')) await startServer(false);
   render();
@@ -165,6 +171,12 @@ const windowAgent = {
   },
 };
 
+/** ~/.tetherline/stopped: "Stop the bridge" holds for every host on this computer, including the background service. */
+const STOPPED_FILE = path.join(HOME, 'stopped');
+function setStoppedFlag(on) {
+  try { if (on) fs.writeFileSync(STOPPED_FILE, '1', { mode: 0o600 }); else fs.rmSync(STOPPED_FILE, { force: true }); } catch (e) { log(`stop flag: ${e.message}`); }
+}
+
 /** Secondary windows register with the bridge that another window hosts. */
 function connectWindowLink() {
   if (windowLink || bridge) return;
@@ -207,10 +219,52 @@ function announceFolders() {
   if (bridge) bridge.broadcastState();
 }
 
+/** Another window or the background service hosts this computer's bridge: register this window with it. */
+function linkToHost(p) {
+  hostPort = p;
+  log(`this computer's bridge runs elsewhere (port ${p}); registering this window with it`);
+  connectWindowLink();
+  clearInterval(pollTimer);
+  pollTimer = setInterval(pollRemote, 5000);
+  pollRemote();
+  retryTimer = setTimeout(() => { if (!ctx.globalState.get('bridgeStopped')) startServer(false); }, 15000);
+  render();
+}
+
+/**
+ * Terminal hooks written before 0.9.3 have a fixed port. If this bridge got another one (a dev container's
+ * forwarded bridge holds the usual port), they would reach the wrong bridge: offer to update them.
+ */
+async function checkHooksPort(b) {
+  let st; try { st = hooks.status(b.port, b.hookToken); } catch { return; }
+  if (st !== 'stale' || ctx.globalState.get('hooksPortAsked') === b.port) return;
+  await ctx.globalState.update('hooksPortAsked', b.port);   // ask once per port, not on every restart
+  const a = await vscode.window.showWarningMessage('Tetherline: the hooks that mirror terminal sessions are out of date (they may point at another port or an old secret file), so terminal sessions may not reach your phone. Update them?', 'Update hooks');
+  if (a === 'Update hooks' && bridge === b) { try { hooks.install(b.port, b.hookToken); render(); } catch (e) { vscode.window.showErrorMessage('Tetherline: ' + e.message); } }
+}
+
 // =================================================================== bridge server
-async function startServer(userAsked, tryPort) {
+/** One start at a time per window (activation, the Start command and retries can overlap). */
+let starting = null;
+function startServer(userAsked, tryPort) {
+  if (starting) { if (userAsked) starting.then(() => { if (bridge) vscode.window.showInformationMessage('Tetherline is running.'); }); return starting; }
+  const run = startServerNow(userAsked, tryPort);
+  starting = run;
+  run.finally(() => { if (starting === run) starting = null; });
+  return run;
+}
+async function startServerNow(userAsked, tryPort) {
   if (bridge) { if (userAsked) vscode.window.showInformationMessage('Tetherline is already running.'); return; }
   clearTimeout(retryTimer);
+  if (!tryPort) {
+    // This computer's bridge may already run on a fallback port (another window, or the background
+    // service): join it as a window instead of starting a second one. All ports at once, so it's quick.
+    const base = cfg().get('port', 8765);
+    const who = await Promise.all(Array.from({ length: 10 }, (_, k) => pingBridge(base + k, 800)));
+    const k = who.indexOf('mine');
+    if (bridge) return;
+    if (k >= 0) return linkToHost(base + k);
+  }
   const want = tryPort || cfg().get('port', 8765);
   const b = new Bridge({
     port: want,
@@ -219,7 +273,7 @@ async function startServer(userAsked, tryPort) {
     holdSeconds: cfg().get('holdMinutes', 55) * 60,
     ownedIdleMinutes: cfg().get('idleMinutes', 30),
     allowBypass: cfg().get('allowBypassPermissions', false),
-    away: ctx.globalState.get('away', false),
+    away: undefined,   // ~/.tetherline/away, shared with the background service
     workspaceFolders: folders,
     windowAgent,
     log,
@@ -237,25 +291,23 @@ async function startServer(userAsked, tryPort) {
         // Tetherline from another environment holds the port: typically a dev container whose port VS Code
         // forwarded to this computer. Both are separate computers to the phone, so take the next port here.
         if (want === base) log(`port ${base} is Tetherline from another environment (a dev container's forwarded port?); trying ${want + 1}`);
-        return startServer(userAsked, want + 1);
+        return startServerNow(userAsked, want + 1);
       }
       if (who === 'mine') hostPort = want;
       const ours = who === 'mine';
       if (!ours) {
-        log(`port ${cfg().get('port', 8765)} is used by another program`);
+        const why = who === 'other' ? `ports ${base}–${want} are used by Tetherline in other environments` : `port ${want} is used by another program`;
+        log(why);
         if (userAsked || !ctx.globalState.get('portWarned')) {
           await ctx.globalState.update('portWarned', true);
-          vscode.window.showErrorMessage(`Tetherline: port ${cfg().get('port', 8765)} is used by another program. Pick another port in Settings (tetherline.port).`);
+          vscode.window.showErrorMessage(`Tetherline: ${why}. Pick another port in Settings (tetherline.port).`);
         }
+        // The port may free up (a container stops): keep trying quietly.
+        retryTimer = setTimeout(() => { if (!ctx.globalState.get('bridgeStopped')) startServer(false); }, 30000);
         render();
         return;
       }
-      log(`another window hosts the bridge; registering this window with it`);
-      connectWindowLink();
-      clearInterval(pollTimer);
-      pollTimer = setInterval(pollRemote, 5000);
-      pollRemote();
-      retryTimer = setTimeout(() => { if (!ctx.globalState.get('bridgeStopped')) startServer(false); }, 15000);
+      return linkToHost(want);
     } else {
       log(`failed to start: ${e.message}`);
       vscode.window.showErrorMessage(`Tetherline could not start: ${e.message}`);
@@ -265,11 +317,12 @@ async function startServer(userAsked, tryPort) {
   }
   bridge = b;
   remoteState = null;
+  checkHooksPort(b);
   clearInterval(pollTimer);
   if (windowLink) windowLink.close();
   log(`bridge listening on ${cfg().get('host', '0.0.0.0')}:${port()} (claude: ${b.claudePath})`);
   b.on('state', render);
-  b.on('away', on => ctx.globalState.update('away', on));
+  if (ctx.globalState.get('away')) { ctx.globalState.update('away', undefined); if (!b.away) b.setAway(true); }   // pre-0.9.3 setting
   b.on('pending', p => notifyPending(p));
   b.on('paired', d => {
     vscode.window.showInformationMessage(`Tetherline: "${d.name}" is paired.`);
@@ -317,9 +370,9 @@ function api(method, p, body) {
  * service), 'other' (Tetherline from another environment, e.g. a dev container's forwarded port), or
  * null (another program, or nothing).
  */
-function pingBridge(p) {
+function pingBridge(p, timeout = 2000) {
   return new Promise(resolve => {
-    const req = http.get({ host: '127.0.0.1', port: p || cfg().get('port', 8765), path: '/api/ping', timeout: 2000 }, res => {
+    const req = http.get({ host: '127.0.0.1', port: p || cfg().get('port', 8765), path: '/api/ping', timeout }, res => {
       let d = ''; res.on('data', c => d += c);
       res.on('end', () => {
         let j; try { j = JSON.parse(d); } catch { return resolve(null); }
@@ -594,36 +647,59 @@ function copyDir(from, to) {
 }
 
 /** Copies the bridge, the web app and package.json (the bridge reports its version from it). */
-function copyServiceFiles() {
-  const tmp = `${SERVICE_DIR}.new-${process.pid}`, old = `${SERVICE_DIR}.old-${process.pid}`;
+/**
+ * Copies the bridge, the web app and package.json (the bridge reports its version from it). `staged`
+ * puts them in <service>-next instead: a running service switches to them itself when it restarts, so
+ * its files never change under a live bridge.
+ */
+function copyServiceFiles(staged) {
+  const tmp = `${SERVICE_DIR}.new-${process.pid}`, old = `${SERVICE_DIR}.old-${process.pid}`, dest = staged ? `${SERVICE_DIR}-next` : SERVICE_DIR;
   fs.rmSync(tmp, { recursive: true, force: true });
   copyDir(path.join(ctx.extensionPath, 'bridge'), path.join(tmp, 'bridge'));
   copyDir(path.join(ctx.extensionPath, 'web'), path.join(tmp, 'web'));
   fs.copyFileSync(path.join(ctx.extensionPath, 'package.json'), path.join(tmp, 'package.json'));
-  if (fs.existsSync(SERVICE_DIR)) fs.renameSync(SERVICE_DIR, old);
-  fs.renameSync(tmp, SERVICE_DIR);
+  if (fs.existsSync(dest)) fs.renameSync(dest, old);
+  fs.renameSync(tmp, dest);
   fs.rmSync(old, { recursive: true, force: true });
 }
 
-function serviceArgs() {
-  return [nodeRuntime(), path.join(SERVICE_DIR, 'bridge', 'service.js'), '--port', String(cfg().get('port', 8765)), '--host', cfg().get('host', '0.0.0.0'), '--claude', cfg().get('claudePath', 'claude')];
+/** The service's settings, in a file it reads when it starts: changing them never touches the unit. Returns true if they changed. */
+function writeServiceConf() {
+  const file = path.join(HOME, 'service.json');
+  const text = JSON.stringify({ port: cfg().get('port', 8765), host: cfg().get('host', '0.0.0.0'), claude: cfg().get('claudePath', 'claude'), holdMinutes: cfg().get('holdMinutes', 55), idleMinutes: cfg().get('idleMinutes', 30), allowBypass: !!cfg().get('allowBypassPermissions', false) }, null, 2);
+  let before = null; try { before = fs.readFileSync(file, 'utf8'); } catch { /* none */ }
+  if (before === text) return false;
+  writeAtomic(file, text, 0o600);
+  return true;
+}
+function requestServiceRestart() { try { fs.writeFileSync(path.join(HOME, 'service-restart'), String(Date.now()), { mode: 0o600 }); } catch (e) { log(`service restart request: ${e.message}`); } }
+
+/** Only what never changes goes in the unit: the runtime and the script. Settings live in service.json. */
+function serviceArgs() { return [nodeRuntime(), path.join(SERVICE_DIR, 'bridge', 'service.js')]; }
+/** The PATH the service runs with: taken once, when you turn it on, so launching VS Code differently doesn't change the unit. */
+function servicePath() {
+  let p = ctx.globalState.get('servicePath');
+  if (!p) { p = process.env.PATH || '/usr/local/bin:/usr/bin:/bin'; ctx.globalState.update('servicePath', p); }
+  return p;
 }
 
 /** The unit (Linux) or launch agent (macOS) text for the background service. Pure, so tests can check it. */
 function serviceFileText(platform, argv, envPath, logFile) {
   if (platform === 'linux') {
-    // systemd quoting: double quotes, with \ and " escaped and % doubled.
-    const q = v => '"' + String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%') + '"';
+    // systemd quoting: double quotes, with \ and " escaped and % doubled. ExecStart also expands $VAR,
+    // so there $ is doubled too; Environment= doesn't, so there it stays as is.
+    const qEnv = v => '"' + String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%') + '"';
+    const q = v => qEnv(v).replace(/\$/g, '$$$$');
     return `[Unit]
 Description=Tetherline bridge (phone remote for Claude Code)
 After=network-online.target
 
 [Service]
 Environment=ELECTRON_RUN_AS_NODE=1
-Environment=${q('PATH=' + envPath)}
+Environment=${qEnv('PATH=' + envPath)}
 ExecStart=${argv.map(q).join(' ')}
-Restart=on-failure
-RestartSec=5
+Restart=always
+RestartSec=3
 
 [Install]
 WantedBy=default.target
@@ -648,7 +724,7 @@ WantedBy=default.target
 }
 
 function writeServiceFile() {
-  const text = serviceFileText(process.platform, serviceArgs(), process.env.PATH || '/usr/local/bin:/usr/bin:/bin', path.join(HOME, 'service.log'));
+  const text = serviceFileText(process.platform, serviceArgs(), servicePath(), path.join(HOME, 'service.log'));
   const file = serviceFile();
   fs.mkdirSync(path.dirname(file), { recursive: true });
   writeAtomic(file, text, 0o644);
@@ -668,7 +744,10 @@ async function restartService() {
 
 async function serviceOn() {
   try {
-    copyServiceFiles();
+    await ctx.globalState.update('servicePath', process.env.PATH || '/usr/local/bin:/usr/bin:/bin');
+    copyServiceFiles(false);
+    try { fs.rmSync(`${SERVICE_DIR}-next`, { recursive: true, force: true }); fs.rmSync(path.join(HOME, 'service-restart'), { force: true }); } catch { /* ignore */ }
+    writeServiceConf();
     writeServiceFile();
     await restartService();
     log(`background service on (${serviceFile()})`);
@@ -697,19 +776,34 @@ async function serviceOff() {
   render();
 }
 
-/** After an extension update (or a settings change), the service runs the new bridge with the new settings. */
+/**
+ * After an extension update (or a settings change), the service runs the new bridge with the new settings,
+ * without ever being restarted from here in the middle of a phone-started turn: new files are staged and
+ * new settings written, and the service restarts itself once idle (systemd/launchd start it again).
+ */
 function refreshService() {
   if (!serviceInstalled()) return;
   let have = null;
   try { have = JSON.parse(fs.readFileSync(path.join(SERVICE_DIR, 'package.json'), 'utf8')).version; } catch { /* missing */ }
-  const before = fs.readFileSync(serviceFile(), 'utf8');
   const mine = require('./package.json').version;
-  if (have !== mine) copyServiceFiles();
+  const unitBefore = fs.readFileSync(serviceFile(), 'utf8');
+  const confChanged = writeServiceConf();
   writeServiceFile();
-  if (have !== mine || fs.readFileSync(serviceFile(), 'utf8') !== before) {
-    log(`background service updated to ${mine}`);
+  const unitChanged = fs.readFileSync(serviceFile(), 'utf8') !== unitBefore;
+  // Services older than 0.9.3 can't restart themselves (and run with the old unit's flags): restart them as before.
+  const selfRestarts = have && !newer('0.9.3', have);
+  if (!selfRestarts || (unitChanged && process.platform === 'darwin')) {
+    // launchd only rereads a changed plist on bootstrap.
+    if (have !== mine) copyServiceFiles(false);
+    // A copy staged earlier must not be swapped in over this one when the service starts.
+    try { fs.rmSync(`${SERVICE_DIR}-next`, { recursive: true, force: true }); fs.rmSync(path.join(HOME, 'service-restart'), { force: true }); } catch { /* ignore */ }
+    log(`background service updated to ${mine}; restarting it`);
     restartService().catch(e => log(`background service restart: ${e.message}`));
+    return;
   }
+  if (unitChanged && process.platform === 'linux') run('systemctl', ['--user', 'daemon-reload']).catch(e => log(`systemctl: ${e.message}`));
+  if (have !== mine) copyServiceFiles(true);
+  if (have !== mine || confChanged || unitChanged) { log(`background service: ${have !== mine ? `update to ${mine}` : 'new settings'} applies when it is idle`); requestServiceRestart(); }
 }
 
 // =================================================================== panel

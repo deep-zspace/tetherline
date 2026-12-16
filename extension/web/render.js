@@ -392,10 +392,19 @@ function agentTree(list) {
   for (const a of nodes) { byKey.set(a.id, a); if (a.agentId) byKey.set(a.agentId, a); if (a.toolUseId) byKey.set(a.toolUseId, a); }
   const kids = new Map(), roots = [];
   const wfByName = new Map(nodes.filter(isWorkflowTask).map(w => [w.workflow || w.description, w]));
+  const parent = new Map();
   for (const a of nodes) {
     let p = a.parentTaskId ? byKey.get(a.parentTaskId) : null;
     if (!p && a.workflow && !isWorkflowTask(a)) p = wfByName.get(a.workflow) || null;
-    if (p && p !== a) { if (!kids.has(p)) kids.set(p, []); kids.get(p).push(a); } else roots.push(a);
+    if (p && p !== a) parent.set(a, p);
+  }
+  // Parent links come from the CLI's ids: a loop (A under B under A) would never end, so it is cut.
+  // Only a node that is itself on the loop loses its parent; one that merely points into a loop keeps it.
+  const loops = a => { const seen = new Set(); for (let p = parent.get(a); p && !seen.has(p); p = parent.get(p)) { if (p === a) return true; seen.add(p); } return false; };
+  for (const a of nodes) if (parent.has(a) && loops(a)) parent.delete(a);
+  for (const a of nodes) {
+    const p = parent.get(a);
+    if (p) { if (!kids.has(p)) kids.set(p, []); kids.get(p).push(a); } else roots.push(a);
   }
   return { roots, kids, count: nodes.length };
 }
