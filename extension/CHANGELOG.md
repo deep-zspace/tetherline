@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.9.4
+
+Found by testing on a real phone (Galaxy S24 Ultra):
+- **Android: the app could crash when you turned the screen off and on quickly.** Its background
+  connection service was stopped before Android let it start, which Android treats as a crash. The service is
+  now asked to stop itself, after it has started properly.
+- **Agent map: tapping an agent in Graph view opened it and closed it again at once.** The tap's follow-up
+  click landed on the backdrop of the (shorter) agent sheet. That click is now ignored, so the agent opens and
+  stays open.
+- Agents with a result summary no longer show up as the "N more earlier" box.
+- Finished shell commands from older computers no longer crowd the map; the map fits itself even when it
+  was opened with the screen off.
+- An agent's prompt shows as formatted text in its transcript.
+- "Background command … completed (exit code 0)" reads as one tidy line: what ran, and how it ended.
+- A computer running a Tetherline extension older than 0.8 is now flagged in the app (they don't report a
+  version), and "Unknown action" from an older extension says to update it instead.
+
 ## 0.9.3
 
 Fixes from a second full review, mostly around the background service and the dev container port fallback:

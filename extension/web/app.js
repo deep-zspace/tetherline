@@ -213,7 +213,18 @@ const FALLBACK_MODELS = [
 const WHERE = { vscode: 'VS Code', phone: 'Running here', terminal: 'Terminal' };
 
 // ================================================================== api
+/** Errors an older bridge gives for things it can't do yet, turned into what to do about it. */
 async function hostApi(h, method, path, body) {
+  try { return await hostApiRaw(h, method, path, body); }
+  catch (e) {
+    const newRoute = /^\/api\/(file|relay\/decide)\b/.test(path);
+    if (h && (e.message === 'Unknown action' || (newRoute && e.message === 'not found'))) {
+      throw new Error(`${h.name} runs an older Tetherline extension that can't do this yet. Update the extension there (in a dev container, inside the container).`);
+    }
+    throw e;
+  }
+}
+async function hostApiRaw(h, method, path, body) {
   if (!h) throw new Error('No computer selected');
   if (h.relay) {
     // Relay computers are only reachable over their end-to-end encrypted channel: no HTTP fallback.
@@ -1644,12 +1655,23 @@ function eventRow(b) {
   const el = stepEl('evt evt-' + b.kind + (b.kind === 'task' ? (b.status === 'failed' ? ' err' : ' ok') : ''), ico, expandable);
   const label = b.kind === 'peer' ? `Message from ${b.name ? '@' + b.name : agentLabel(b.from)}` : b.kind === 'task' ? b.text : b.kind === 'compact' ? 'Conversation compacted' : b.text;
   el.querySelector('.tn').textContent = label;
+  if (b.kind === 'task') {
+    // 'Background command "Run the tests" completed (exit code 0)' -> title, one-line description, exit code.
+    const m = /^(.*?)\s*"(.+)"\s+(completed|failed|was stopped|stopped|was killed|timed out)(?:\s*\((.*)\))?\.?\s*$/s.exec(b.text || '');
+    const ta = el.querySelector('.ta');
+    if (m) {
+      el.querySelector('.tn').textContent = `${m[1] || 'Task'} ${m[3] === 'completed' ? 'finished' : m[3].replace(/^was /, '')}`;
+      ta.textContent = m[2]; ta.classList.add('plain');
+      if (m[4]) el.querySelector('.meta').textContent = m[4].replace(/^exit code /, 'exit ');
+    } else { el.querySelector('.tn').textContent = 'Task finished'; ta.textContent = b.text || ''; ta.classList.add('plain'); }
+    el.classList.add('evt-task-1');
+  }
   el.dataset.cat = { peer: 'agent', task: 'agent', compact: 'plan', stdout: 'shell', stderr: 'err', doc: 'read' }[b.kind] || 'other';
   if (b.kind === 'peer' && !b.name) el.dataset.from = b.from;
   const body = el.querySelector('.tb');
   if (expandable) { body.innerHTML = `<div class="md ${b.kind === 'compact' ? 'small' : ''}">${md(b.text)}</div>`; if (b.kind === 'peer') el.open = true; }
   else body.remove();
-  if (b.kind === 'task' && b.toolUseId) { el.classList.add('tappable'); el.onclick = () => openAgent(b.toolUseId); el.querySelector('.meta').innerHTML = icon('chevron'); }
+  if (b.kind === 'task' && b.toolUseId) { el.classList.add('tappable'); el.onclick = () => openAgent(b.toolUseId); el.querySelector('.meta').insertAdjacentHTML('beforeend', icon('chevron')); }
   if (b.kind === 'stdout' || b.kind === 'stderr') el.classList.add('mono');
   return el;
 }
@@ -1807,7 +1829,9 @@ async function loadAgents(all) {
 function onAgents(d) {
   // Live pushes carry the current stretch only: while "show earlier" is on, refetch the full list instead.
   if (S.agentsAll && !d.all) { clearTimeout(S.agentsAllT); S.agentsAllT = setTimeout(() => loadAgents(true), 400); return; }
-  S.agents = d.agents || [];
+  // Shell commands aren't agents: only ones still running in the background belong on the map
+  // (bridges before 0.6.2 send every command Claude ever ran).
+  S.agents = (d.agents || []).filter(a => a.taskType !== 'local_bash' || (a.status === 'running' && a.background !== false));
   S.agentsEarlier = d.earlier || 0;
   document.querySelectorAll('#feed .evt-peer[data-from]').forEach(n => { const t = n.querySelector('.tn'); if (t) t.textContent = 'Message from ' + agentLabel(n.dataset.from); });
   document.querySelectorAll('#feed .agent-card').forEach(paintAgentCard);
@@ -1919,7 +1943,16 @@ async function openAgentTranscript(a) {
     const results = new Map();
     for (const e of r.entries) for (const b of e.blocks) if (b.t === 'tool_result') results.set(b.id, b);
     const saved = S.toolResults; S.toolResults = results;
-    for (const e of r.entries) for (const b of e.blocks) { if (b.t === 'tool_result') continue; const n = renderBlock(e, b); if (n) feed.appendChild(n); }
+    for (const e of r.entries) for (const b of e.blocks) {
+      if (b.t === 'tool_result') continue;
+      const n = renderBlock(e, b); if (!n) continue;
+      // In an agent's transcript the "user" is the agent that started it: its prompt is Markdown.
+      if (e.role === 'user' && b.t === 'text' && n.classList.contains('user')) {
+        n.classList.add('prompt'); const bub = n.querySelector('.bubble');
+        if (bub && !bub.querySelector('.cmd')) { bub.classList.add('md'); bub.innerHTML = md(b.text); }
+      }
+      feed.appendChild(n);
+    }
     S.toolResults = saved;
   } catch (e) { v.querySelector('.sub-feed').innerHTML = `<div class="sys">${esc(e.message)}</div>`; }
 }

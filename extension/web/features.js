@@ -458,12 +458,18 @@ function renderUpdateNote() {
   const latest = latestVersion();
   const lines = [];
   if (latest && APP_VERSION && newerVersion(latest, APP_VERSION) && store.get('cr.updSkip') !== latest) lines.push(`This app is ${APP_VERSION}; Tetherline ${latest} is out.`);
-  if (latest) for (const h of HOSTS) { const v = ((RT.get(h.id) || {}).state || {}).version; if (v && newerVersion(latest, v)) lines.push(`${h.name} runs ${v}: update the VS Code extension there.`); }
+  for (const h of S.updHidden ? [] : HOSTS) {   // dismissed: quiet until the app restarts
+    const st = (RT.get(h.id) || {}).state; if (!st) continue;
+    const v = st.version;
+    // Bridges before 0.8 don't say their version at all: those are the oldest, flag them too.
+    if (!v) lines.push(`${h.name} runs a Tetherline extension older than 0.8: update it there (in a dev container, install it inside the container too).`);
+    else if (latest && newerVersion(latest, v)) lines.push(`${h.name} runs ${v}: update the VS Code extension there (in a dev container, inside the container too).`);
+  }
   box.hidden = !lines.length;
   if (!lines.length) return;
   box.innerHTML = `<span class="un-ico">${icon('arrowDown')}</span><div class="un-main"><b>Update available</b>${lines.map(l => `<small>${esc(l)}</small>`).join('')}</div><button class="link" data-upd>Get it</button><button class="un-x" aria-label="Dismiss" data-upd-x>${icon('x')}</button>`;
   box.querySelector('[data-upd]').onclick = () => { if (NATIVE && NATIVE.openExternal) NATIVE.openExternal(RELEASES); else window.open(RELEASES, '_blank', 'noopener'); };
-  box.querySelector('[data-upd-x]').onclick = () => { store.set('cr.updSkip', latest); box.hidden = true; };
+  box.querySelector('[data-upd-x]').onclick = () => { store.set('cr.updSkip', latest || 'old'); S.updHidden = true; box.hidden = true; };
 }
 
 // ================================================================== Web Push (app closed)

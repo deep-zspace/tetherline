@@ -985,3 +985,6 @@ svg.agraph .gn-s.act { fill: var(--accent-ink); }
 .ag-act { color: var(--accent-ink); font-size: 13.5px; margin: -4px 0 10px; } .ag-act::before { content: "● "; font-size: 10px; }
 .sheet-card.tall #sheet-body { overflow-y: auto; overscroll-behavior: contain; }
 .sheet-card.tall #sheet-body > :not(#am-body), .sheet-card.tall #sheet-body > #am-body.am-list { flex-shrink: 0; }
+.step.evt.evt-task-1 .tn { flex: none; white-space: nowrap; color: var(--fg2); font-weight: 550; } .step.evt.evt-task-1 .ta { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--dim); }
+svg.agraph .ge.ok { stroke-width: 1.2; opacity: .6; }
+.sub-feed .m.user.prompt { justify-content: stretch; } .sub-feed .m.user.prompt .bubble { max-width: 100%; width: 100%; border-radius: 16px; background: color-mix(in srgb, var(--c-violet) 10%, var(--surface)); border: 1px solid color-mix(in srgb, var(--c-violet) 25%, var(--line)); }

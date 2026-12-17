@@ -43,7 +43,7 @@ Your phone and the Claude tab in VS Code drive **the same session at the same ti
 
 1. **On each computer:** install the VS Code extension from the [latest release](https://github.com/deep-zspace/tetherline/releases/latest):
    ```bash
-   code --install-extension tetherline-0.9.3.vsix
+   code --install-extension tetherline-0.9.4.vsix
    ```
    Reload VS Code. A **Remote** item appears in the status bar.
 2. **Sign in:** click **Remote** → **Sign In with GitHub (Use Anywhere)**.
@@ -85,7 +85,7 @@ There are three parts: the **VS Code extension** on each computer, and on the ph
 Download `tetherline-<version>.vsix` from the [latest release](https://github.com/deep-zspace/tetherline/releases/latest), then:
 
 ```bash
-code --install-extension tetherline-0.9.3.vsix
+code --install-extension tetherline-0.9.4.vsix
 ```
 
 Reload VS Code. Tetherline starts its bridge, turns on live sync for every Claude tab, and adds a **Remote** item to the status bar. Tabs that were already open switch over after their current reply.

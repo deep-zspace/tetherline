@@ -60,6 +60,7 @@ public class MainActivity extends Activity {
     static final int NOTIF_ID = 7;
 
     private WebView web;
+    private boolean keepAliveStarted = false;   // only then is there a service to stop
     private volatile boolean pageReady = false;
     private volatile boolean darkBars = true;
     private FrameLayout root;
@@ -257,7 +258,7 @@ public class MainActivity extends Activity {
         foreground = true;
         web.onResume();
         acquireWifiLock();
-        stopService(new Intent(this, KeepAliveService.class));
+        if (keepAliveStarted || KeepAliveService.running) { KeepAliveService.stop(this); keepAliveStarted = false; }
         ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).cancel(NOTIF_ID);
     }
 
@@ -273,6 +274,7 @@ public class MainActivity extends Activity {
             Intent svc = new Intent(this, KeepAliveService.class);
             try {
                 if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc); else startService(svc);
+                keepAliveStarted = true;
             } catch (Exception ignored) { /* not allowed right now; notifications still work while the process lives */ }
         }
     }
@@ -297,7 +299,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         releaseWifiLock();
-        stopService(new Intent(this, KeepAliveService.class));
+        if (keepAliveStarted || KeepAliveService.running) { KeepAliveService.stop(this); keepAliveStarted = false; }
         super.onDestroy();
     }
 

@@ -472,14 +472,14 @@ function layoutGraph(list, session) {
   let top = [...roots, ...tasks].sort((a, b) => recent(b) - recent(a)), budget = GRAPH_MAX, hidden = 0;
   const shown = [];
   for (const a of top) { const n = size(a); if (budget - n >= 0 || a.status === 'running') { shown.push(a); budget -= n; } else hidden += n; }
-  if (hidden) shown.push({ summary: true, description: `${hidden} more earlier`, status: 'completed', startedAt: -1 });
+  if (hidden) shown.push({ isMore: true, description: `${hidden} more earlier`, status: 'completed', startedAt: -1 });
   const children = new Map([[root, shown]]);
   for (const [k, v] of kids) children.set(k, v);
   const nodes = [], edges = [];
   let leafY = 0;
   const place = (n, depth) => {
     // The orchestrator's column lists what's running first, then the newest; deeper levels keep start order.
-    const ch = (children.get(n) || []).slice().sort((a, b) => (a.summary ? 1 : 0) - (b.summary ? 1 : 0) || (n.root ? recent(b) - recent(a) : (a.startedAt || 0) - (b.startedAt || 0)));
+    const ch = (children.get(n) || []).slice().sort((a, b) => (a.isMore ? 1 : 0) - (b.isMore ? 1 : 0) || (n.root ? recent(b) - recent(a) : (a.startedAt || 0) - (b.startedAt || 0)));
     const node = { n, x: PAD + depth * (NODE_W + GAP_X), y: 0, depth };
     nodes.push(node);
     if (!ch.length) { node.y = PAD + leafY; leafY += NODE_H + GAP_Y; }
@@ -498,7 +498,7 @@ function layoutGraph(list, session) {
 }
 
 function nodeKind(a) {
-  if (a.summary) return { icon: 'history', hue: 'dim', sub: 'Open the list to see them' };
+  if (a.isMore) return { icon: 'history', hue: 'dim', sub: 'Open the list to see them' };
   if (a.root) return { icon: 'sparkle', hue: 'gold', sub: [a.model ? modelName(a.model) : null, 'orchestrator'].filter(Boolean).join(' · ') };
   if (isWorkflowTask(a)) return { icon: 'tree', hue: 'blue', sub: 'workflow' };
   if (!isAgentTask(a)) return { icon: a.taskType === 'local_bash' ? 'terminal' : 'eye', hue: 'orange', sub: TASK_TYPES[a.taskType] || a.taskType || 'task' };
@@ -514,7 +514,7 @@ function agentGraphSvg(list, session) {
     const a = g.n, k = nodeKind(a), st = a.root ? (a.status === 'running' ? 'run' : 'ok') : stOf(a);
     const dur = a.usage && a.usage.duration_ms ? fmtDur(a.usage.duration_ms) : a.endedAt && a.startedAt ? fmtDur(a.endedAt - a.startedAt) : a.status === 'running' && a.startedAt ? fmtDur(Date.now() - a.startedAt) : '';
     const tok = a.usage && a.usage.total_tokens ? fmtTok(a.usage.total_tokens) : '';
-    const key = a.root ? '' : a.summary ? '__more' : (a.toolUseId || a.id);
+    const key = a.root ? '' : a.isMore ? '__more' : (a.toolUseId || a.id);
     return `<g class="gn ${st}${a.root ? ' root' : ''}" style="--hue:var(--c-${k.hue})" transform="translate(${g.x},${g.y})"${key ? ` data-key="${svgEsc(key)}" data-task="${isAgentTask(a) || isWorkflowTask(a) ? '' : '1'}" tabindex="0" role="button"` : ''}>
       <rect class="gn-bg" width="${NODE_W}" height="${NODE_H}" rx="14"/>
       <rect class="gn-bar" x="0" y="10" width="3.5" height="${NODE_H - 20}" rx="2"/>
@@ -543,9 +543,12 @@ function agentGraphEl(list, session) {
     const W = stage.clientWidth || 340, H = stage.clientHeight || 420;
     el.setAttribute('viewBox', `${(-tx / s).toFixed(2)} ${(-ty / s).toFixed(2)} ${(W / s).toFixed(2)} ${(H / s).toFixed(2)}`);
   };
-  if (window.ResizeObserver) new ResizeObserver(() => apply()).observe(stage);
+  // Fit as soon as the map has a real size (also when it was opened in the background or with the screen off).
+  let fitted = false;
+  if (window.ResizeObserver) new ResizeObserver(() => { if (!fitted && stage.clientWidth) fit(); else apply(); }).observe(stage);
   // Fit the whole map when it stays readable; otherwise keep text legible (>= 0.72) and start at the orchestrator.
   const fit = () => {
+    if (wrap.clientWidth) fitted = true;
     const W = wrap.clientWidth || 340, H = wrap.clientHeight || 420;
     const whole = Math.min(1, W / width, H / height);
     s = Math.max(whole, .8);   // never smaller than readable
@@ -597,7 +600,13 @@ function agentGraphEl(list, session) {
       const r = stage.getBoundingClientRect(), x = (e.clientX - r.left - tx) / s, y = (e.clientY - r.top - ty) / s;
       n = [...el.querySelectorAll('.gn[data-key]')].find(m => { const t = /translate\(([-\d.]+),([-\d.]+)\)/.exec(m.getAttribute('transform')); return t && x >= +t[1] && x <= +t[1] + NODE_W && y >= +t[2] && y <= +t[2] + NODE_H; });
     }
-    if (n) openNode(n);
+    if (!n) return;
+    // The same touch still fires a click after this, at the same spot: by then the (shorter) agent
+    // sheet is open and the spot is its backdrop, which would close it again. Swallow that click.
+    const swallow = ev => { ev.stopPropagation(); ev.preventDefault(); };
+    document.addEventListener('click', swallow, { capture: true, once: true });
+    setTimeout(() => document.removeEventListener('click', swallow, { capture: true }), 600);
+    openNode(n);
   });
   el.addEventListener('keydown', e => { const n = e.target.closest && e.target.closest('.gn[data-key]'); if (n && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openNode(n); } });
   stage.addEventListener('pointercancel', up);
